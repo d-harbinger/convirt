@@ -21,6 +21,7 @@
 #   Samsung FAKESERIAL00        # vendor-serial rule matches brand + serial...
 #   FAKESERIAL00                # ...and the bare-serial check matches just the serial
 #   noreply@example.com         # a known-safe address
+#   pdf-blob:<object id>        # one exact PDF version the guard cannot read, checked by eye
 #
 # Read by BOTH scripts/hooks/pre-commit and scripts/audit-privacy.sh, so the
 # commit gate and the history audit agree. For a match found by GITLEAKS inside

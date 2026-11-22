@@ -172,6 +172,75 @@ _is_allowed() {
   return 1
 }
 
+# Staged PDFs, found by content so a renamed one is still read. Their raw bytes
+# are compressed, so they leave the line scan below and their extracted text and
+# metadata join it instead. See the PDF reader in lib/patterns.sh.
+pdf_tmp="$(mktemp -d)"
+_pdf_cleanup() { rm -rf "${pdf_tmp:?}"; }
+trap _pdf_cleanup EXIT
+
+PDF_PATHS=()
+PDF_EXCLUDES=()
+# git grep exits 1 for no match. Anything higher is a failed search, which must
+# never read as "no PDFs staged".
+if ! git -c core.quotePath=false diff --cached --name-only -z --diff-filter=ACMRTU -- "${EXCLUDE_PATHS[@]}" \
+  | xargs -0 -r sh -c 'git --literal-pathspecs grep --cached -alz -e "%PDF-" -- "$@"; [ "$?" -le 1 ] || exit 255' sh \
+  > "$pdf_tmp/candidates"; then
+  printf '%s\n' "${RED}--- pre-commit privacy guard: the search for staged PDFs failed ---${RESET}"
+  exit 1
+fi
+while IFS= read -r -d '' f; do
+  # A header starts a line. Source code that merely quotes one is not a PDF.
+  if git cat-file blob ":$f" 2>/dev/null | head -c 1024 | grep -aq '^%PDF-[0-9]'; then
+    PDF_PATHS+=("$f")
+    PDF_EXCLUDES+=(":(exclude,literal)$f")
+  fi
+done < "$pdf_tmp/candidates"
+
+if [ "${#PDF_PATHS[@]}" -gt 0 ]; then
+  if ! pg_pdf_tools_ready; then
+    printf '%s\n' "${RED}--- pre-commit privacy guard: a staged PDF cannot be read ---${RESET}"
+    printf '  %s\n' "${PDF_PATHS[@]}"
+    printf '%s\n' "${YELLOW}Reading PDFs needs pdfinfo, pdftotext and pdfdetach. Install poppler once:${RESET}"
+    printf '%s\n' "  Arch / CachyOS:   sudo pacman -S poppler"
+    printf '%s\n' "  Fedora:           sudo dnf install poppler-utils"
+    printf '%s\n' "  Mint / Debian:    sudo apt install poppler-utils"
+    exit 1
+  fi
+  mkdir "$pdf_tmp/text"
+  pdf_problems=""
+  pdf_declare=""
+  pdf_n=0
+  for f in "${PDF_PATHS[@]}"; do
+    pdf_n=$((pdf_n + 1))
+    pdf_blob="$(git rev-parse ":$f")"
+    git cat-file blob "$pdf_blob" > "$pdf_tmp/$pdf_n.pdf"
+    pdf_text="$pdf_tmp/text/$pdf_n-$(basename "$f" | cut -c1-100).txt"
+    pdf_rc=0
+    pg_pdf_extract "$pdf_tmp/$pdf_n.pdf" "$pdf_text" || pdf_rc=$?
+    rm -f "$pdf_tmp/$pdf_n.pdf"
+    if [ "$pdf_rc" -ne 0 ] && ! _is_allowed "pdf-blob:$pdf_blob"; then
+      pdf_problems="${pdf_problems}  ${f}: $(pg_pdf_problem "$pdf_rc")
+"
+      pdf_declare="${pdf_declare}  pdf-blob:${pdf_blob}
+"
+    fi
+    printf '%s\t0\t%s\n' "$f" "$f" >> "$pdf_tmp/records"
+    if [ -f "$pdf_text" ]; then
+      PDF_NAME="$f (PDF text)" awk 'BEGIN { f = ENVIRON["PDF_NAME"] } { printf "%s\t%d\t%s\n", f, NR, $0 }' "$pdf_text" >> "$pdf_tmp/records"
+    fi
+  done
+  if [ -n "$pdf_problems" ]; then
+    printf '%s\n' "${RED}--- pre-commit privacy guard: a staged PDF cannot be fully read ---${RESET}"
+    printf '%s\n' "$pdf_problems"
+    printf '%s\n' "${YELLOW}Open the file and confirm it holds no identifier. To accept this exact version,${RESET}"
+    printf '%s\n' "${YELLOW}add to .privacy-allow:${RESET}"
+    printf '%s' "$pdf_declare"
+    printf '%s\n' "${YELLOW}then run  git add .privacy-allow  and re-commit. Only the staged or committed file counts.${RESET}"
+    exit 1
+  fi
+fi
+
 # Keep every added line (`^+`), then strip exactly one leading '+' so the diff
 # prefix is gone but content that legitimately starts with '+' is preserved,
 # and ^-anchored patterns (e.g. the ADB device-serial) match real content. The
@@ -181,7 +250,10 @@ _is_allowed() {
 # The diff is also read into file<TAB>line<TAB>content records, so a block can
 # name where each match sits. Inside a hunk every '+' line is content; the
 # `+++ b/<path>` header is only read before the first hunk of a file.
-staged_loc="$(git -c core.quotePath=false diff --cached --unified=0 -- "${EXCLUDE_PATHS[@]}" | awk '
+#
+# NUL bytes are dropped first: a file can hold one past git's 8000-byte binary
+# check and still arrive here as a text diff.
+staged_loc="$(git -c core.quotePath=false diff --cached --unified=0 -- "${EXCLUDE_PATHS[@]}" "${PDF_EXCLUDES[@]}" | tr -d '\000' | awk '
   /^diff --git / { inhunk = 0; next }
   !inhunk && /^\+\+\+ / {
     p = substr($0, 5)
@@ -196,6 +268,10 @@ staged_loc="$(git -c core.quotePath=false diff --cached --unified=0 -- "${EXCLUD
   /^@@ / { inhunk = 1; s = $3; sub(/^\+/, "", s); sub(/,.*/, "", s); n = s + 0; next }
   inhunk && /^\+/ { printf "%s\t%d\t%s\n", f, n, substr($0, 2); n++ }
 ' || true)"
+if [ -f "$pdf_tmp/records" ]; then
+  staged_loc="${staged_loc}
+$(cat "$pdf_tmp/records")"
+fi
 staged_added="$(printf '%s\n' "$staged_loc" | cut -f3- || true)"
 
 if [ -z "$staged_added" ]; then
@@ -232,7 +308,7 @@ for pat in "${ALL_PATTERNS[@]}"; do
 "
     allow_lines="${allow_lines}${m}
 "
-  done < <(printf '%s\n' "$staged_added" | grep -Eo -- "$pat" | sort -u || true)
+  done < <(printf '%s\n' "$staged_added" | grep -aEo -- "$pat" | sort -u || true)
 done
 
 # --- Tightened bare-serial check (commit-stage) ---------------------------
@@ -251,7 +327,7 @@ while IFS= read -r tok; do
   _is_allowed "$tok" && continue           # declared synthetic value? skip
   serial_hits="${serial_hits}  ${tok}
 "
-done < <(printf '%s\n' "$staged_added" | grep -Eo '\b[A-Z0-9]{10,14}\b' | sort -u)
+done < <(printf '%s\n' "$staged_added" | grep -aEo '\b[A-Z0-9]{10,14}\b' | sort -u)
 if [ -n "$serial_hits" ]; then
   serial_located=""
   while IFS= read -r tok; do
@@ -318,10 +394,10 @@ while IFS= read -r raw; do
 done < <(git show HEAD:.egress-allow 2>/dev/null || true)
 
 # Staged added CODE lines: the identifier excludes PLUS prose/doc files.
-staged_code="$(git diff --cached --unified=0 -- "${EXCLUDE_PATHS[@]}" \
+staged_code="$(git diff --cached --unified=0 -- "${EXCLUDE_PATHS[@]}" "${PDF_EXCLUDES[@]}" \
   ':(exclude)*.md' ':(exclude)*.markdown' ':(exclude)*.rst' ':(exclude)*.txt' \
   ':(exclude)*README*' ':(exclude)*CHANGELOG*' ':(exclude)*LICENSE*' \
-  | grep -E '^\+' | sed 's/^+//' || true)"
+  | tr -d '\000' | grep -aE '^\+' | sed 's/^+//' || true)"
 
 if [ -n "$staged_code" ]; then
   egress_hits=""
@@ -416,6 +492,16 @@ if ! gitleaks protect --staged --redact --verbose --no-banner --config="$gl_conf
   printf '%s\n' "${YELLOW}                                ${RESET}(see comments in that file for the regex/path format)."
   printf '%s\n' "${YELLOW}Bypass once for an unrelated emergency:${RESET}  git commit --no-verify"
   exit 1
+fi
+
+# The staged scan above sees a PDF's compressed bytes; this one sees its text.
+if [ -d "$pdf_tmp/text" ]; then
+  if ! gitleaks detect --no-git --source "$pdf_tmp/text" --redact --verbose --no-banner --config="$gl_config" 2>&1; then
+    printf '%s\n' ""
+    printf '%s\n' "${RED}--- pre-commit privacy guard: gitleaks found a secret in a staged PDF's text ---${RESET}"
+    printf '%s\n' "${YELLOW}The file named above is the PDF's number and name. Remove the secret, re-stage, re-commit.${RESET}"
+    exit 1
+  fi
 fi
 
 exit 0
