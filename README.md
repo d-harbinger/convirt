@@ -33,7 +33,7 @@ The 3D row's **Details**, and `./convirt check VM` from a shell, check each step
 
 The host's lines are checked whether 3D is on or off, so they answer before the switch is turned. When the host has no render node, no OpenGL on it, or only software OpenGL, the switch is fixed off and the row says why; `convirt set VM accel3d on` refuses the same way, and nothing is stored. A switch already on stays movable, so it can be turned off. The OpenGL test runs once per start of convirt, in its own process (`convirtlib/glprobe.py`), so a driver that crashes takes only the test down.
 
-The row itself reads "✓ working in QEMU" or "✗ not working" with the first failing step. Each check is saved to `~/.local/state/convirt/3d-<session|system>-<vm>.txt`. Inside a Linux guest, `journalctl -k | grep virgl` showing `+virgl` is the final word.
+The row itself reads "✓ working in QEMU" or "✗ not working" with the first failing step. A running QEMU with the GL device and an OpenGL display counts as working even when its log cannot be read, since QEMU exits at start when its OpenGL fails. Each check is saved to `~/.local/state/convirt/3d-<session|system>-<vm>.txt`. Inside a Linux guest, `journalctl -k | grep virgl` showing `+virgl` is the final word.
 
 ## Requirements
 

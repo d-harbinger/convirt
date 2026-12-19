@@ -247,8 +247,14 @@ def check(state, uses, vm_name, session, running, render,
     except OSError:
         lines.append(Line(None, "QEMU's log", "not found at " + path))
 
+    started = {line.label: line.ok for line in lines}
     if any(line.ok is False for line in lines):
         verdict = "not working"
+    elif started.get("QEMU's video device") and \
+            started.get("QEMU's OpenGL display"):
+        # QEMU exits at start when its OpenGL fails, so a QEMU running with
+        # both has it, even where the log is root's to read.
+        verdict = "working"
     elif any(line.ok is None for line in lines[1:]):
         verdict = "unknown"
     else:

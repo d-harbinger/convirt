@@ -86,6 +86,15 @@ class CheckTest(unittest.TestCase):
         self.assertEqual(verdict, "working", text)
         self.assertIn("virtio-vga-gl", text)
 
+    def test_running_with_gl_and_an_unreadable_log_is_working(self):
+        # A system VM's log is root's: QEMU running with the GL device and
+        # an OpenGL display is the proof, since it exits when EGL fails.
+        self.manager.start(self.vm)
+        self.run_qemu(GOOD_ARGS)
+        verdict, text = self.verdict()
+        self.assertEqual(verdict, "working")
+        self.assertIn("QEMU's log", text)
+
     def test_log_error_since_the_last_start_fails_the_check(self):
         self.manager.start(self.vm)
         self.run_qemu(GOOD_ARGS)

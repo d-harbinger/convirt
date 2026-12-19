@@ -26,7 +26,7 @@ The tree is shared with the host over virtiofs on the machines where convirt is 
 
 Whether a display choice shows a picture is a property of the host's graphics driver and is verified on the host, by starting a VM.
 
-The host setup is tested on fixtures: its edit of libvirt's shipped `qemu.conf` format, the device check and apply and undo on a scratch file. The `pkexec` run, the daemon restart and whether QEMU then opens the NVIDIA GPU are verified only on a host with one.
+The host setup is tested on fixtures: its edit of libvirt's shipped `qemu.conf` format, the device check and apply and undo on a scratch file. The `pkexec` run, the daemon restart and QEMU opening the NVIDIA GPU are verified on a host with one: a system VM went from `EGL_NOT_INITIALIZED` at start to `[drm] features: +virgl` in the guest, whose OpenGL renderer then names the NVIDIA GPU behind virgl.
 
 ## Gotchas
 
