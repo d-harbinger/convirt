@@ -83,6 +83,7 @@ The same switches work from a shell:
 ./convirt show workstation
 ./convirt set workstation mic off
 ./convirt undo workstation
+./convirt revert workstation      # back to the settings it last started with
 ./convirt stop workstation        # as the power button; `off` powers off at once
 ./convirt start workstation
 ./convirt check workstation       # exits 1 when 3D is set and not working
@@ -112,6 +113,7 @@ The configuration from before convirt first changed a VM is kept in a profile na
 Every change reads the stored definition of the VM, edits it, saves the previous definition, and hands the new one to libvirt. If libvirt rejects it, the stored definition stays as it was.
 
 - **Undo.** The previous definitions are kept in `~/.local/state/convirt/`, readable only by the owner, twenty per VM. Undo restores the newest one.
+- **A start that fails.** Each start convirt makes that succeeds keeps the definition it started with (`last-start.xml` beside the backups). When a start fails, the error line offers **Start as it last ran**, which puts that definition back, every change since included, and starts the VM; `convirt revert VM` does the same from a shell. Before convirt has started a VM once, it offers **Undo last change and start** instead. Going back is itself a change, so Undo returns to the settings that failed.
 - **Own window.** Both kinds remove the SPICE display and the devices that only exist with it (shared clipboard channel, USB redirection), point audio at PipeWire or PulseAudio, and pass the desktop session's display name to QEMU. Run the tool inside the desktop session so it can read that name.
 - **SDL or GTK.** The two kinds differ in how they take the pointer. The SDL window holds the pointer whenever it is inside the window and lets go when it touches the window edge. The GTK window holds it only after a click. In both, Ctrl+Alt+G releases it. libvirt has no GTK display type, so the tool passes it to QEMU as a raw `-display` argument; whether the GTK window shows a picture with 3D on depends on the host's graphics driver.
 - **virt-manager.** This display uses a private socket, not a TCP port, and restores the shared clipboard channel.

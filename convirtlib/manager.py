@@ -451,8 +451,41 @@ class Manager:
     # --------------------------------------------------------- lifecycle
 
     def start(self, vm):
+        """Start the VM. A start that succeeds keeps the definition it
+        started with, so a later start that fails can go back to it."""
+        text = self.backend.xml(vm)
         self.backend.power(vm, "start")
         vm.running = True
+        self._write_private(self._last_start_path(vm), text)
+
+    def _last_start_path(self, vm):
+        return os.path.join(self._vm_dir(vm), "last-start.xml")
+
+    def recovery(self, vm):
+        """How a VM whose start failed gets back to settings that start:
+        "last start" when its last good start differs from what is stored
+        now, else "undo" when there is a change to undo, else None."""
+        path = self._last_start_path(vm)
+        if os.path.exists(path):
+            with open(path) as handle:
+                if handle.read() != self.backend.xml(vm):
+                    return "last start"
+        return "undo" if self.can_undo(vm) else None
+
+    def restore_last_start(self, vm):
+        """Put back the definition of the last start that succeeded. Undo
+        returns to the one replaced."""
+        path = self._last_start_path(vm)
+        if not os.path.exists(path):
+            raise RuntimeError("convirt has not started this VM yet")
+        with open(path) as handle:
+            text = handle.read()
+        backup = self._save_backup(vm, self.backend.xml(vm))
+        try:
+            self.backend.define(vm, text)
+        except RuntimeError:
+            os.remove(backup)
+            raise
 
     def shutdown(self, vm):
         """Ask the guest to shut down, as its power button would."""
@@ -524,7 +557,8 @@ class Manager:
             # A system VM runs as another user and cannot open a window
             # in this desktop session.
             state["display"]["enabled"] = False
-            state["display"]["meaning"] += "; system VM, fixed"
+            state["display"]["meaning"] += "; fixed: an own window needs " \
+                "a session VM, and this QEMU runs as libvirt's user"
         return state
 
     def pending(self, vm):
@@ -656,8 +690,11 @@ class Manager:
         directory = self._vm_dir(vm)
         if not os.path.isdir(directory):
             return []
+        # Backups are named by the time they were made; the folder also
+        # holds last-start.xml, which is not one.
         return sorted(os.path.join(directory, f)
-                      for f in os.listdir(directory) if f.endswith(".xml"))
+                      for f in os.listdir(directory)
+                      if f.endswith(".xml") and f[:-4].isdigit())
 
     def _save_backup(self, vm, text):
         directory = self._vm_dir(vm)

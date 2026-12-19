@@ -623,12 +623,43 @@ class Window(Gtk.Window):
             self.manager.start(self.vm)
         except RuntimeError as error:
             self.reload()
-            self.announce("Did not start", str(error), failed=True)
+            # A VM is never left unable to start: offer the way back to
+            # settings that started.
+            try:
+                way = self.manager.recovery(self.vm)
+            except RuntimeError:
+                way = None
+            action = {
+                "last start": ("Start as it last ran",
+                               self.on_start_as_last),
+                "undo": ("Undo last change and start",
+                         self.on_undo_and_start),
+            }.get(way)
+            self.announce("Did not start", " ".join(str(error).split()),
+                          failed=True, action=action)
             return
         self.reload()
         self.announce("Starting " + self.vm.label)
         # QEMU writes its log and opens its display in the first seconds.
         GLib.timeout_add_seconds(4, self.after_start)
+
+    def on_start_as_last(self, _button):
+        try:
+            self.manager.restore_last_start(self.vm)
+        except RuntimeError as error:
+            self.reload()
+            self.announce("Not restored", str(error), failed=True)
+            return
+        self.start_vm()
+
+    def on_undo_and_start(self, _button):
+        try:
+            self.manager.undo(self.vm)
+        except RuntimeError as error:
+            self.reload()
+            self.announce("Not undone", str(error), failed=True)
+            return
+        self.start_vm()
 
     def after_start(self):
         self.reload()

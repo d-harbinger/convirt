@@ -6,7 +6,7 @@ A desktop tool that shows the sound (card, microphone codec, host sound system, 
 
 - **Stack**: Python 3.9+ standard library, plus GTK 3 through PyGObject for the window. There are no pip dependencies and no virtual environment.
 - **Modules**: `convirtlib/core.py` reads and edits a domain definition as an ElementTree and touches neither libvirt nor the screen. `convirtlib/manager.py` runs `virsh`, keeps the backups, applies changes, and starts and shuts down VMs. `convirtlib/check.py` checks the 3D path on the host: render node, OpenGL on it, QEMU modules, the running QEMU's arguments and its log. `convirtlib/glprobe.py` is the OpenGL test, run as its own process. `convirtlib/packages.py` names the package of the host's distribution (Fedora, Arch or Debian family) that holds a QEMU module or Mesa. `convirtlib/ui.py` is the window. `convirtlib/cli.py` parses the command line. `convirt` is the launcher.
-- **State**: previous definitions for undo and the saved profiles (folder `slots/`), under `~/.local/state/convirt/`, mode 0600. Nothing else is stored.
+- **State**: previous definitions for undo, the definition of the last good start (`last-start.xml`) and the saved profiles (folder `slots/`), under `~/.local/state/convirt/`, mode 0600. Nothing else is stored.
 
 ## Run, install, test
 

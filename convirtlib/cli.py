@@ -10,6 +10,7 @@
     convirt show VM               show every switch of one VM
     convirt set VM SWITCH VALUE   change one switch
     convirt undo VM               restore the config before the last change
+    convirt revert VM             restore the config it last started with
     convirt profiles VM           list the saved profiles of a VM
     convirt save VM PROFILE       save the current config as a profile
     convirt restore VM PROFILE    put a saved profile back
@@ -70,7 +71,25 @@ def main(argv=None):
             if args:
                 initial = (args[1], args[2] if len(args) == 3 else None)
             ui.run(manager, snapshot, change, initial)
-        elif len(args) == 2 and args[0] in ("start", "stop", "off"):
+        elif len(args) == 2 and args[0] == "start":
+            vm = manager.find(args[1])
+            try:
+                manager.start(vm)
+            except RuntimeError as error:
+                print("error: %s" % error)
+                way = manager.recovery(vm)
+                if way == "last start":
+                    print("to start it as it last ran: convirt revert %s"
+                          % args[1])
+                elif way == "undo":
+                    print("to undo the last change: convirt undo %s"
+                          % args[1])
+                return 1
+            print("started")
+        elif len(args) == 2 and args[0] == "revert":
+            manager.restore_last_start(manager.find(args[1]))
+            print("restored the settings of its last good start")
+        elif len(args) == 2 and args[0] in ("stop", "off"):
             vm = manager.find(args[1])
             {"start": manager.start, "stop": manager.shutdown,
              "off": manager.force_off}[args[0]](vm)
