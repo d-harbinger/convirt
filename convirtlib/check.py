@@ -173,7 +173,8 @@ def _gpu_lines(render, session):
 
 
 def check(state, uses, vm_name, session, running, render,
-          proc="/proc", home=None, dirs=MODULE_DIRS, family=None):
+          proc="/proc", home=None, dirs=MODULE_DIRS, family=None,
+          started_with=None):
     """Every line of the 3D check, in the order a person would fix them.
 
     state is the read_state of the stored definition; uses is the set of
@@ -207,8 +208,16 @@ def check(state, uses, vm_name, session, running, render,
     if not asked:
         return "off", lines
 
-    if not running:
+    if running and started_with not in (None, "on"):
+        # The running QEMU was started before 3D was set: it says nothing
+        # about whether 3D works, only that the change waits for a start.
+        lines.append(Line(None, "QEMU", "running without 3D: started before "
+                          "it was set; applies at the next full shut down "
+                          "and start"))
+        running = False
+    elif not running:
         lines.append(Line(None, "QEMU", "not running; start the VM to check"))
+    if not running:
         verdict = "unknown"
         if any(line.ok is False for line in lines):
             verdict = "not working"

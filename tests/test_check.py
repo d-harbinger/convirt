@@ -98,6 +98,20 @@ class CheckTest(unittest.TestCase):
         self.assertIn("OpenGL is not supported", text)
         self.assertNotIn("no drm render node", text, "an older start")
 
+    def test_vm_started_before_3d_was_set_waits_for_a_start(self):
+        # Running with the definition from before 3D was turned on.
+        with open(os.path.join(self.vms, "sample.live.xml"), "w") as handle:
+            handle.write(SPICE_VM)
+        self.vm = self.manager.find("sample")
+        self.run_qemu([a.replace("virtio-vga-gl", "virtio-vga")
+                       for a in GOOD_ARGS])
+        self.write_log("starting up\nqemu: egl: render node init failed\n")
+        verdict, text = self.verdict()
+        self.assertEqual(verdict, "unknown")
+        self.assertIn("started before it was set", text)
+        self.assertNotIn("started without a GL device", text)
+        self.assertNotIn("render node init failed", text)
+
     def test_qemu_without_a_gl_device_fails(self):
         self.manager.start(self.vm)
         self.run_qemu([a.replace("virtio-vga-gl", "virtio-vga")

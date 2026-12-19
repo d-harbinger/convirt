@@ -471,9 +471,17 @@ class Manager:
         root = self.stored(vm)
         state = core.read_state(root)
         render = self.backend.render_nodes(vm)
+        running = self.refresh_running(vm)
+        # What the running VM was started with, so a QEMU started before
+        # 3D was set is not judged as 3D failing.
+        try:
+            live = self.live_values(vm) if running else None
+        except RuntimeError:
+            live = None
         verdict, lines = check.check(
-            state, self.gl_uses(root), vm.name, vm.session,
-            self.refresh_running(vm), render, family=self.family,
+            state, self.gl_uses(root), vm.name, vm.session, running, render,
+            family=self.family,
+            started_with=live["accel3d"] if live else None,
             **self.check_paths)
         text = check.report(vm.label, verdict, lines)
         if write:
