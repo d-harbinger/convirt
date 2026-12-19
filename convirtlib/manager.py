@@ -601,7 +601,7 @@ class Manager:
             # in this desktop session.
             state["display"]["enabled"] = False
             state["display"]["meaning"] += "; fixed: an own window needs " \
-                "a session VM, and this QEMU runs as libvirt's user"
+                "a session VM; Move to session… beside the name does that"
         if self.host_setup(vm, host.get("render")):
             # Said first, so the reason for the button is not cut off.
             reason = "needs Set up host first: libvirt's QEMU cannot open " \

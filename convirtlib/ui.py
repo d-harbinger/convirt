@@ -496,7 +496,9 @@ class Window(Gtk.Window):
         show_caution(self.attached_caution, cautions.get("attached"))
         self.vm_kind.set_text("session VM" if self.vm.session
                               else "system VM")
-        if self.move_job is not None or self.vm.running:
+        # Shown whether or not the VM runs, so it can be found; a running
+        # VM is offered a shut down first when the button is clicked.
+        if self.move_job is not None or self.restarting is not None:
             self.move_button.set_visible(False)
         elif not self.vm.session:
             self.move_button.set_label("Move to session…")
@@ -885,6 +887,14 @@ class Window(Gtk.Window):
         return response == Gtk.ResponseType.OK
 
     def on_move(self, _button):
+        if self.manager.refresh_running(self.vm):
+            where = "back to the system" if self.vm.session \
+                else "to the session"
+            self.announce(
+                "Shut %s down to move it" % self.vm.name,
+                "A VM moves %s only while it is shut off." % where,
+                action=("Shut down", lambda _b: self.shut_down(False)))
+            return
         if self.vm.session:
             self.move_back()
             return
