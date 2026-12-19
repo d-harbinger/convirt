@@ -4,17 +4,25 @@ Two backends share one interface: Libvirt runs virsh, and Files treats a
 directory of XML files as the set of VMs so the rest of the program can
 be tested and drawn without libvirt.
 """
+import base64
 import copy
 import json
 import os
+import pwd
+import re
 import shutil
 import subprocess
 import sys
 import time
 
-from . import check, core, hostsetup, packages
+from . import check, core, hostsetup, move, movehelper, packages
 
-URIS = ("qemu:///session", "qemu:///system")
+SESSION = "qemu:///session"
+URIS = (SESSION, "qemu:///system")
+# Where distributions keep QEMU's bridge helper.
+BRIDGE_HELPERS = ("/usr/libexec/qemu-bridge-helper",
+                  "/usr/lib/qemu/qemu-bridge-helper",
+                  "/usr/lib/qemu-bridge-helper")
 KEEP_BACKUPS = 20
 # The slot that holds a VM's definition from before convirt first changed it.
 ORIGINAL = "original"
@@ -76,6 +84,18 @@ class Libvirt:
         result = self._virsh(vm.uri, "define", "/dev/stdin", stdin=text)
         if result.returncode != 0:
             raise RuntimeError(result.stderr.strip())
+
+    def undefine(self, vm):
+        result = self._virsh(vm.uri, "undefine", vm.name, "--keep-nvram")
+        if result.returncode != 0:
+            raise RuntimeError(result.stderr.strip())
+
+    def version(self, uri):
+        """The libvirt version the connection runs, as (major, minor)."""
+        result = self._virsh(uri, "version", "--daemon", readonly=True)
+        found = re.search(r"daemon: libvirt (\d+)\.(\d+)", result.stdout) \
+            or re.search(r"libvirt (\d+)\.(\d+)", result.stdout)
+        return (int(found.group(1)), int(found.group(2))) if found else None
 
     def network_xml(self, vm, name):
         """The definition of one libvirt network, or None if unreadable."""
@@ -348,8 +368,15 @@ class Files:
 
     def define(self, vm, text):
         core.parse(text)
+        os.makedirs(os.path.dirname(self._path(vm)), exist_ok=True)
         with open(self._path(vm), "w") as handle:
             handle.write(text)
+
+    def undefine(self, vm):
+        os.remove(self._path(vm))
+
+    def version(self, uri):
+        return (12, 0)
 
 
 def state_dir():
@@ -370,6 +397,10 @@ class Manager:
         self.family = packages.family() if family == "detect" else family
         # Where the host setup looks for devices and libvirt's qemu.conf.
         self.host_paths = {"dev": "/dev", "conf": hostsetup.CONF}
+        # Where a move to the session looks for subordinate IDs and the
+        # bridge helper; tests point them at a temporary folder.
+        self.move_paths = {"subuid": "/etc/subuid", "subgid": "/etc/subgid",
+                           "bridge_helpers": BRIDGE_HELPERS}
 
     @staticmethod
     def gl_uses(root):
@@ -632,6 +663,114 @@ class Manager:
                                 "\n".join(devices) + "\n")
         elif os.path.exists(self._host_marker()):
             os.remove(self._host_marker())
+
+    # ------------------------------------------------- move to the session
+
+    def _moved_path(self, name):
+        return os.path.join(self.backups, "moved", name + ".xml")
+
+    def moved_here(self, vm):
+        """Whether convirt moved this session VM from the system one."""
+        return vm.session and os.path.exists(self._moved_path(vm.name))
+
+    def move_plan(self, vm, user=None):
+        """Check that a system VM can move to the session and work out its
+        session definition. Raises RuntimeError with every reason it
+        cannot; changes nothing."""
+        if vm.session:
+            raise RuntimeError("%s already runs under the session" % vm.name)
+        if self.refresh_running(vm):
+            raise RuntimeError("shut %s down first" % vm.name)
+        if any(v.session and v.name == vm.name for v in self.list()):
+            raise RuntimeError("a session VM named %s exists already"
+                               % vm.name)
+        user = user or pwd.getpwuid(os.getuid())
+        root = self.stored(vm)
+        problems = move.blockers(root)
+        bridges = {}
+        for name in move.networks(root):
+            found = core.parse(self.backend.network_xml(vm, name) or
+                               "<network/>").find("bridge")
+            if found is None or not found.get("name"):
+                problems.append("the network %s has no bridge" % name)
+            else:
+                bridges[name] = found.get("name")
+        if bridges and not any(os.path.exists(p)
+                               for p in self.move_paths["bridge_helpers"]):
+            problems.append("QEMU's bridge helper (qemu-bridge-helper) is "
+                            "not installed")
+        subuid = subgid = None
+        if move.has_virtiofs(root):
+            subuid = move.subids(user.pw_name, self.move_paths["subuid"])
+            subgid = move.subids(user.pw_name, self.move_paths["subgid"])
+            if subuid is None or subgid is None:
+                problems.append("a shared folder needs subordinate IDs for "
+                                "this user in /etc/subuid and /etc/subgid")
+            version = self.backend.version(SESSION)
+            if version is not None and version < (10, 0):
+                problems.append("a shared folder under the session needs "
+                                "libvirt 10.0 or newer")
+        if problems:
+            raise RuntimeError("; ".join(problems))
+        nvram = move.nvram_path(root)
+        target = move.session_nvram(vm.name, user.pw_dir) if nvram else None
+        try:
+            new = move.to_session(root, bridges, user.pw_uid, user.pw_gid,
+                                  subuid, subgid, target)
+        except ValueError as error:
+            raise RuntimeError(str(error))
+        return {"name": vm.name, "xml": core.serialize(new),
+                "system_xml": core.serialize(root), "nvram": target}
+
+    def move_start(self, plan):
+        """Define the session copy, keep the system definition, and give
+        the pkexec command for the root half."""
+        session = Vm(SESSION, plan["name"], False)
+        self._write_private(self._moved_path(plan["name"]),
+                            plan["system_xml"])
+        try:
+            self.backend.define(session, plan["xml"])
+        except RuntimeError:
+            os.remove(self._moved_path(plan["name"]))
+            raise
+        return ["pkexec", sys.executable, "-I", movehelper.__file__,
+                "to-user", plan["name"]]
+
+    def move_finish(self, plan, output):
+        """After the root half succeeded: write the UEFI variables."""
+        found = json.loads(output.strip().splitlines()[-1])
+        if found.get("nvram") and plan["nvram"]:
+            os.makedirs(os.path.dirname(plan["nvram"]), mode=0o700,
+                        exist_ok=True)
+            descriptor = os.open(plan["nvram"],
+                                 os.O_WRONLY | os.O_CREAT | os.O_TRUNC,
+                                 0o600)
+            with os.fdopen(descriptor, "wb") as handle:
+                handle.write(base64.b64decode(found["nvram"]))
+        return Vm(SESSION, plan["name"], False)
+
+    def move_abort(self, plan):
+        """After the root half failed or was refused: nothing moved."""
+        session = Vm(SESSION, plan["name"], False)
+        try:
+            self.backend.undefine(session)
+        finally:
+            if os.path.exists(self._moved_path(plan["name"])):
+                os.remove(self._moved_path(plan["name"]))
+
+    def move_back_command(self, vm):
+        if not self.moved_here(vm):
+            raise RuntimeError("convirt did not move %s here" % vm.name)
+        if self.refresh_running(vm):
+            raise RuntimeError("shut %s down first" % vm.name)
+        return ["pkexec", sys.executable, "-I", movehelper.__file__,
+                "to-system", vm.name]
+
+    def move_back_finish(self, vm):
+        """After the root half defined the system copy again."""
+        self.backend.undefine(vm)
+        os.remove(self._moved_path(vm.name))
+        return Vm(URIS[1], vm.name, False)
 
     def pending(self, vm):
         """Switches whose stored value differs from the running VM."""

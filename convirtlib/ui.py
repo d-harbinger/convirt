@@ -175,6 +175,14 @@ class Window(Gtk.Window):
         header.pack_start(self.vm_kind, False, False, 0)
         self.vm_caution = caution_icon()
         header.pack_start(self.vm_caution, False, False, 0)
+        # Move to session for a shut-off system VM; Move back for one
+        # convirt moved.
+        self.move_button = Gtk.Button()
+        self.move_button.get_style_context().add_class("flat")
+        self.move_button.set_no_show_all(True)
+        self.move_button.connect("clicked", self.on_move)
+        header.pack_start(self.move_button, False, False, 0)
+        self.move_job = None
         self.open_button = Gtk.Button(label="Open")
         self.open_button.connect("clicked", self.on_open)
         header.pack_end(self.open_button, False, False, 0)
@@ -488,6 +496,20 @@ class Window(Gtk.Window):
         show_caution(self.attached_caution, cautions.get("attached"))
         self.vm_kind.set_text("session VM" if self.vm.session
                               else "system VM")
+        if self.move_job is not None or self.vm.running:
+            self.move_button.set_visible(False)
+        elif not self.vm.session:
+            self.move_button.set_label("Move to session…")
+            self.move_button.set_tooltip_text(
+                "Run this VM as you, so it can open its own window with 3D")
+            self.move_button.set_visible(True)
+        elif self.manager.moved_here(self.vm):
+            self.move_button.set_label("Move back to system…")
+            self.move_button.set_tooltip_text(
+                "Put this VM back under the system connection")
+            self.move_button.set_visible(True)
+        else:
+            self.move_button.set_visible(False)
         show_caution(self.vm_caution, cautions.get("vm"))
         chosen = self.slot_picker.get_active_text()
         self.slot_picker.remove_all()
@@ -846,6 +868,115 @@ class Window(Gtk.Window):
             self.reload()
             self.announce("Nothing changed", " ".join(
                 (err or out).split()) or "pkexec failed", failed=True)
+        return False
+
+    # ----------------------------------------------------- move to session
+
+    def confirm(self, title, text, button):
+        dialog = Gtk.MessageDialog(
+            transient_for=self, modal=True,
+            message_type=Gtk.MessageType.QUESTION,
+            buttons=Gtk.ButtonsType.NONE, text=title)
+        dialog.format_secondary_text(text)
+        dialog.add_button("Cancel", Gtk.ResponseType.CANCEL)
+        dialog.add_button(button, Gtk.ResponseType.OK)
+        response = dialog.run()
+        dialog.destroy()
+        return response == Gtk.ResponseType.OK
+
+    def on_move(self, _button):
+        if self.vm.session:
+            self.move_back()
+            return
+        try:
+            plan = self.manager.move_plan(self.vm)
+        except RuntimeError as error:
+            self.announce("Cannot move %s" % self.vm.name, str(error),
+                          failed=True)
+            return
+        if not self.confirm(
+                "Move %s to the session?" % self.vm.name,
+                "QEMU then runs as you, not as libvirt's user, so the VM can "
+                "open its own window (Display: Own window) with 3D drawn "
+                "straight on your desktop, with no copy and no tearing.\n\n"
+                "What changes: its network card joins the same network "
+                "through its bridge (virbr0), with the same MAC address; a "
+                "shared folder keeps your files' owner; its disk images "
+                "become yours; the system copy is removed, so the VM cannot "
+                "run twice. A TPM, if it has one, starts empty.\n\n"
+                "What it opens: a guest that broke out of QEMU would act as "
+                "your account, not as libvirt's separate user.\n\n"
+                "Move back to system undoes it. Your password is asked "
+                "next.", "Move to session"):
+            return
+        try:
+            command = self.manager.move_start(plan)
+        except RuntimeError as error:
+            self.announce("Not moved", str(error), failed=True)
+            return
+        self.run_move(command, ("to-user", plan))
+
+    def move_back(self):
+        try:
+            command = self.manager.move_back_command(self.vm)
+        except RuntimeError as error:
+            self.announce("Cannot move back", str(error), failed=True)
+            return
+        if not self.confirm(
+                "Move %s back to the system connection?" % self.vm.name,
+                "Its definition from before the move is put back, with its "
+                "network and disk owners as they were, and the session copy "
+                "is removed. Your password is asked next.", "Move back"):
+            return
+        self.run_move(command, ("to-system", self.vm))
+
+    def run_move(self, command, what):
+        try:
+            job = subprocess.Popen(command, stdout=subprocess.PIPE,
+                                   stderr=subprocess.PIPE, text=True)
+        except OSError as error:
+            if what[0] == "to-user":
+                self.manager.move_abort(what[1])
+            self.announce("Not moved", "pkexec could not run: %s" % error,
+                          failed=True)
+            return
+        self.move_job = (job, what)
+        self.move_button.set_visible(False)
+        self.announce("Asking for your password", "to move %s"
+                      % self.vm.name)
+        GLib.timeout_add(300, self.poll_move)
+
+    def poll_move(self):
+        job, (action, subject) = self.move_job
+        if job.poll() is None:
+            return True
+        self.move_job = None
+        out, err = job.communicate()
+        if job.returncode != 0:
+            if action == "to-user":
+                self.manager.move_abort(subject)
+            self.reload_list()
+            refused = job.returncode in (126, 127) and not err.strip()
+            self.announce("Nothing changed",
+                          "The password was not given." if refused
+                          else " ".join((err or out).split()),
+                          failed=not refused)
+            return False
+        try:
+            if action == "to-user":
+                self.vm = self.manager.move_finish(subject, out)
+                title = "Moved %s to the session" % self.vm.name
+                detail = "Choose Display: Own window (SDL), then Start."
+            else:
+                self.vm = self.manager.move_back_finish(subject)
+                title = "Moved %s back to the system" % self.vm.name
+                detail = "It runs as before the move."
+        except (RuntimeError, OSError, ValueError) as error:
+            self.reload_list()
+            self.announce("Moved, but not finished", str(error), failed=True)
+            return False
+        self.reload_list()
+        self.announce(title, detail)
         return False
 
     def on_restore(self, _button):

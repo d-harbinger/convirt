@@ -14,6 +14,9 @@
     convirt host-setup VM         let libvirt's QEMU open this host's NVIDIA
                                   GPU (asks for the admin password)
     convirt host-undo             undo that host setup
+    convirt move-to-session VM    run a system VM as you, so it can open its
+                                  own window (asks for the admin password)
+    convirt move-to-system VM     move it back
     convirt profiles VM           list the saved profiles of a VM
     convirt save VM PROFILE       save the current config as a profile
     convirt restore VM PROFILE    put a saved profile back
@@ -101,6 +104,28 @@ def main(argv=None):
             if code != 0:
                 return 1
             manager.host_setup_finished("apply", devices)
+        elif len(args) == 2 and args[0] == "move-to-session":
+            plan = manager.move_plan(manager.find(args[1]))
+            command = manager.move_start(plan)
+            result = subprocess.run(command, stdout=subprocess.PIPE,
+                                    text=True)
+            if result.returncode != 0:
+                manager.move_abort(plan)
+                print("nothing changed")
+                return 1
+            manager.move_finish(plan, result.stdout)
+            print("moved; choose an own window: convirt set %s display sdl"
+                  % args[1])
+        elif len(args) == 2 and args[0] == "move-to-system":
+            vm = next((v for v in manager.list()
+                       if v.session and v.name == args[1]), None)
+            if vm is None:
+                raise RuntimeError("no session VM named %s" % args[1])
+            if subprocess.call(manager.move_back_command(vm)) != 0:
+                print("nothing changed")
+                return 1
+            manager.move_back_finish(vm)
+            print("moved back to the system connection")
         elif args == ["host-undo"]:
             if subprocess.call(manager.host_setup_command("undo")) != 0:
                 return 1

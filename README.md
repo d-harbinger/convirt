@@ -113,6 +113,21 @@ What it opens: every system VM's QEMU can open NVIDIA's device files, not only V
 
 On Fedora, SELinux can deny the NVIDIA driver inside libvirt's QEMU even after this setup; a start that still fails shows the error, and **Start as it last ran** returns the VM to settings that start.
 
+## Move a VM to the session
+
+libvirt runs each VM under one of two connections. Under the **system** connection (`qemu:///system`), QEMU runs as libvirt's own user, apart from the desktop. Under the **session** connection (`qemu:///session`), QEMU runs as the desktop user. Only a session VM can open its own window on the desktop, which is the one 3D path that draws straight to the screen; a system VM's 3D goes through the virt-manager display, where each frame is copied to the viewer and can tear. On NVIDIA's proprietary driver the viewer cannot take the frame without the copy.
+
+**Move to session…** beside a shut-off system VM's name moves it. It first checks everything the session needs and names every reason it cannot, changing nothing. Then it:
+
+- defines a session copy in which a card plugged into a libvirt network is plugged into that network's bridge (`virbr0` for `default`) through QEMU's bridge helper, with the same MAC address, so the guest keeps its network and address;
+- gives a virtiofs share an ID map in which the desktop user's own UID and GID map to themselves, so files keep the owner they had; other guest IDs go to the user's range in `/etc/subuid` and `/etc/subgid` (libvirt 10.0 or newer);
+- moves the UEFI variables to `~/.config/libvirt/qemu/nvram/`;
+- asks for the admin password once and runs `convirtlib/movehelper.py` as root, which reads the VM's disks and networks from libvirt itself, gives the writable disk images to the user, adds `allow BRIDGE` to `/etc/qemu/bridge.conf` if missing, records what it changed in `/var/lib/libvirt/convirt-moved/`, and undefines the system copy so the VM cannot run twice.
+
+If the password is not given or the root half fails, the session copy is removed and nothing has changed. **Move back to system…** beside a moved VM defines the system copy again from that record and gives the disks back their owners. `convirt move-to-session VM` and `convirt move-to-system VM` do the same from a shell.
+
+What cannot move is refused: host devices passed through, macvtap cards, host block devices and storage pool volumes. A TPM starts empty under the session. What it opens: a guest that broke out of QEMU would act as the desktop user, not as libvirt's separate user.
+
 ## Profiles
 
 A profile is an exact, named copy of one VM's configuration, including the parts that have no switch.
