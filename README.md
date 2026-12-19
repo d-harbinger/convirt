@@ -49,6 +49,16 @@ The row itself reads "✓ working in QEMU" or "✗ not working" with the first f
 
 The tool installs nothing, needs no root, and runs on the machine that hosts the VMs. For **Open**, virt-viewer or virt-manager.
 
+3D acceleration also needs a host GPU with hardware OpenGL, its Mesa driver, and QEMU's OpenGL modules. A virtual GPU without 3D of its own cannot be given 3D by any package.
+
+| Distribution | Packages for 3D |
+|---|---|
+| Arch and derivatives | `mesa qemu-hw-display-virtio-gpu-gl qemu-hw-display-virtio-vga-gl qemu-ui-opengl qemu-ui-egl-headless` |
+| Debian, Ubuntu, Mint | `libgl1-mesa-dri libegl-mesa0 libgbm1 qemu-system-modules-opengl` |
+| Fedora | `mesa-dri-drivers mesa-libEGL mesa-libgbm qemu-device-display-virtio-gpu-gl qemu-device-display-virtio-vga-gl qemu-ui-opengl qemu-ui-egl-headless` |
+
+An own window also needs `ui-sdl` or `ui-gtk` (Arch `qemu-ui-sdl`, `qemu-ui-gtk`; Fedora the same names; Debian `qemu-system-gui`), and the virt-manager display needs `ui-spice-core` (Arch and Fedora `qemu-ui-spice-core`; Debian `qemu-system-modules-spice`). On these three families, the 3D row, **Details** and a refused change name the missing packages with the command that installs them; on other distributions they name the missing QEMU module or library.
+
 ## Run
 
 ```sh

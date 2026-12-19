@@ -4,6 +4,7 @@ Two backends share one interface: Libvirt runs virsh, and Files treats a
 directory of XML files as the set of VMs so the rest of the program can
 be tested and drawn without libvirt.
 """
+import copy
 import json
 import os
 import shutil
@@ -11,7 +12,7 @@ import subprocess
 import sys
 import time
 
-from . import check, core
+from . import check, core, packages
 
 URIS = ("qemu:///session", "qemu:///system")
 KEEP_BACKUPS = 20
@@ -349,12 +350,33 @@ def state_dir():
 
 
 class Manager:
-    def __init__(self, backend, backups=None, check_paths=None):
+    def __init__(self, backend, backups=None, check_paths=None,
+                 family="detect"):
         self.backend = backend
         self.backups = backups or state_dir()
         # Where the 3D check looks for processes, the home folder and the
         # QEMU modules; tests point them at a temporary folder.
         self.check_paths = check_paths or {}
+        # The host's distribution family, for naming packages to install.
+        self.family = packages.family() if family == "detect" else family
+
+    @staticmethod
+    def gl_uses(root):
+        """The parts of QEMU 3D on this VM needs, as if it were on."""
+        wanted = copy.deepcopy(root)
+        try:
+            core.apply(wanted, "accel3d", "on")
+        except ValueError:
+            return core.gl_uses(root)
+        return core.gl_uses(wanted)
+
+    def gl_missing(self, root):
+        """The QEMU modules 3D on this VM would need that the host lacks."""
+        directory = check.module_dir(
+            self.check_paths.get("dirs", check.MODULE_DIRS))
+        needed = [m for key in sorted(self.gl_uses(root))
+                  for m in check.MODULES.get(key, ())]
+        return check.missing_modules(needed, directory)
 
     def list(self):
         """Running VMs first, then by name."""
@@ -386,6 +408,8 @@ class Manager:
         render = self.backend.render_nodes(vm)
         if render is not None:
             facts["render"] = render
+        facts["family"] = self.family
+        facts["gl_missing"] = self.gl_missing(root)
         devices = self.backend.audio_devices(vm)
         if devices is not None:
             facts["sinks"] = devices["sinks"]
@@ -448,8 +472,9 @@ class Manager:
         state = core.read_state(root)
         render = self.backend.render_nodes(vm)
         verdict, lines = check.check(
-            state, core.gl_uses(root), vm.name, vm.session,
-            self.refresh_running(vm), render, **self.check_paths)
+            state, self.gl_uses(root), vm.name, vm.session,
+            self.refresh_running(vm), render, family=self.family,
+            **self.check_paths)
         text = check.report(vm.label, verdict, lines)
         if write:
             self._write_private(self.check_file(vm), text)
@@ -517,16 +542,19 @@ class Manager:
         if switch == "audio" and value in core.AUDIO_MODULES:
             types = self.backend.audio_types(vm)
             if types is not None and value not in types:
+                module = core.AUDIO_MODULES[value]
+                command = packages.qemu_install((module,), self.family)
                 raise RuntimeError(
-                    "QEMU's %s module is not installed (on Arch and "
-                    "Fedora, the package qemu-%s)" % (
-                        core.AUDIO_MODULES[value], core.AUDIO_MODULES[value]))
+                    "QEMU's %s module is not installed%s" % (
+                        module, "; install: " + command if command else ""))
         if switch == "accel3d" and value == "on":
-            problem = core.gl_problem(self.backend.render_nodes(vm))
+            problem = core.gl_problem(
+                self.backend.render_nodes(vm), self.family,
+                self.gl_missing(core.parse(self.backend.xml(vm))))
             if problem:
                 raise RuntimeError(
-                    "3D acceleration needs a host GPU with hardware "
-                    "OpenGL, and %s. With it on, the VM would not start "
+                    "3D acceleration cannot work on this host: %s. "
+                    "With it on, the VM would not start "
                     "or would gain nothing." % problem)
         original = self.backend.xml(vm)
         root = core.parse(original)

@@ -39,7 +39,8 @@ class CheckTest(unittest.TestCase):
         self.manager = Manager(
             Files(self.vms, render=[NODE]),
             os.path.join(self.root, "state"),
-            {"proc": self.proc, "home": self.home, "dirs": (self.modules,)})
+            {"proc": self.proc, "home": self.home, "dirs": (self.modules,)},
+            family=None)
         self.vm = self.manager.find("sample")
 
     def tearDown(self):

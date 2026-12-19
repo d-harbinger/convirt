@@ -7,7 +7,7 @@ import unittest
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
-from convirtlib import check, core  # noqa: E402
+from convirtlib import check, core, packages  # noqa: E402
 from convirtlib.manager import (  # noqa: E402
     Files, Manager, gl_probe, render_nodes)
 from test_switches import SPICE_VM  # noqa: E402
@@ -76,9 +76,34 @@ class ChangeGateTest(unittest.TestCase):
     def tearDown(self):
         self.tmp.cleanup()
 
-    def manager(self, node):
+    def manager(self, node, dirs=(), family=None):
         return Manager(Files(self.vms, render=[node]),
-                       os.path.join(self.tmp.name, "state"))
+                       os.path.join(self.tmp.name, "state"),
+                       {"dirs": dirs}, family=family)
+
+    def test_3d_on_is_refused_while_qemu_lacks_a_module(self):
+        modules = os.path.join(self.tmp.name, "qemu")
+        os.mkdir(modules)
+        for module in ("hw-display-virtio-gpu-gl", "ui-spice-core"):
+            open(os.path.join(modules, module + ".so"), "w").close()
+        manager = self.manager(HARDWARE, (modules,), "arch")
+        vm = manager.find("sample")
+        with self.assertRaises(RuntimeError) as caught:
+            manager.change(vm, "accel3d", "on")
+        message = str(caught.exception)
+        self.assertIn("QEMU lacks", message)
+        self.assertIn("sudo pacman -S", message)
+        self.assertIn("qemu-ui-opengl", message)
+        self.assertIn("qemu-ui-egl-headless", message)
+        self.assertNotIn("qemu-ui-spice-core", message)
+
+    def test_missing_mesa_names_its_packages(self):
+        broken = dict(BROKEN, driver="amdgpu")
+        manager = self.manager(broken, family="fedora")
+        vm = manager.find("sample")
+        with self.assertRaises(RuntimeError) as caught:
+            manager.change(vm, "accel3d", "on")
+        self.assertIn("sudo dnf install mesa-dri-drivers", str(caught.exception))
 
     def test_3d_on_is_refused_and_nothing_is_stored(self):
         for node in (SOFTWARE, BROKEN):
@@ -103,6 +128,70 @@ class ChangeGateTest(unittest.TestCase):
         manager = self.manager(BROKEN)
         vm = manager.find("sample")
         self.assertTrue(manager.change(vm, "accel3d", "off"))
+
+
+class PackagesTest(unittest.TestCase):
+    def os_release(self, text):
+        handle = tempfile.NamedTemporaryFile("w", delete=False)
+        self.addCleanup(os.remove, handle.name)
+        handle.write(text)
+        handle.close()
+        return packages.family(handle.name)
+
+    def test_family_from_id_and_id_like(self):
+        self.assertEqual(self.os_release("ID=fedora\n"), "fedora")
+        self.assertEqual(self.os_release('ID=nobara\nID_LIKE="fedora"\n'),
+                         "fedora")
+        self.assertEqual(self.os_release("ID=endeavouros\nID_LIKE=arch\n"),
+                         "arch")
+        self.assertEqual(self.os_release("ID=ubuntu\nID_LIKE=debian\n"),
+                         "debian")
+        self.assertEqual(self.os_release('ID=linuxmint\nID_LIKE="ubuntu"\n'),
+                         "debian")
+        self.assertIsNone(self.os_release('ID=rocky\nID_LIKE="rhel fedora"\n'))
+        self.assertIsNone(self.os_release("ID=gentoo\n"))
+        self.assertIsNone(packages.family("/nonexistent/os-release"))
+
+    def test_qemu_module_packages(self):
+        self.assertEqual(packages.qemu_package("hw-display-virtio-gpu-gl",
+                                               "fedora"),
+                         "qemu-device-display-virtio-gpu-gl")
+        self.assertEqual(packages.qemu_package("ui-opengl", "fedora"),
+                         "qemu-ui-opengl")
+        self.assertEqual(packages.qemu_package("hw-display-virtio-gpu-gl",
+                                               "arch"),
+                         "qemu-hw-display-virtio-gpu-gl")
+        self.assertEqual(packages.qemu_package("audio-pa", "arch"),
+                         "qemu-audio-pa")
+        self.assertEqual(packages.qemu_package("ui-egl-headless", "debian"),
+                         "qemu-system-modules-opengl")
+        self.assertIsNone(packages.qemu_package("ui-opengl", None))
+
+    def test_every_module_convirt_checks_has_a_package(self):
+        modules = {m for group in check.MODULES.values() for m in group}
+        modules |= set(core.AUDIO_MODULES.values())
+        for family in packages.FAMILIES:
+            for module in modules:
+                self.assertIsNotNone(packages.qemu_package(module, family),
+                                     (family, module))
+
+    def test_install_command_lists_each_package_once(self):
+        self.assertEqual(
+            packages.qemu_install(("ui-opengl", "ui-egl-headless"), "debian"),
+            "sudo apt install qemu-system-modules-opengl")
+        self.assertIsNone(packages.qemu_install(("ui-opengl",), None))
+
+    def test_mesa_only_for_gpus_mesa_drives(self):
+        self.assertEqual(packages.mesa_install("i915", "arch"),
+                         "sudo pacman -S mesa")
+        self.assertIsNone(packages.mesa_install("vmwgfx", "arch"))
+        self.assertIsNone(packages.mesa_install("nvidia", "fedora"))
+
+    def test_row_names_the_install_for_a_mesa_gpu(self):
+        software = dict(SOFTWARE, driver="amdgpu")
+        problem = core.gl_problem([software], "debian")
+        self.assertIn("sudo apt install libgl1-mesa-dri", problem)
+        self.assertNotIn("install", core.gl_problem([SOFTWARE], "debian"))
 
 
 class CheckLinesTest(unittest.TestCase):

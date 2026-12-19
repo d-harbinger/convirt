@@ -26,6 +26,8 @@ type, so that one is passed to QEMU as a raw "-display" argument.
 import os
 import xml.etree.ElementTree as ET
 
+from . import packages
+
 QEMU_NS = "http://libvirt.org/schemas/domain/qemu/1.0"
 ET.register_namespace("qemu", QEMU_NS)
 ET.register_namespace(
@@ -254,13 +256,25 @@ def software_renderer(renderer):
     return any(name in renderer for name in SOFTWARE_RENDERERS)
 
 
-def gl_problem(render):
-    """Why this host cannot give a VM hardware OpenGL, or None when it can
+def gl_problem(render, family=None, missing=()):
+    """Why this host cannot give a VM 3D acceleration, or None when it can
     or it is not known.
 
     render is the manager's list of render nodes; a node's "gl", when
-    present, is what trying OpenGL on it gave (see glprobe.py).
+    present, is what trying OpenGL on it gave (see glprobe.py). family is
+    the host's distribution family (see packages.py), for naming what to
+    install. missing is the QEMU modules 3D would need that the host lacks.
     """
+    problem = _render_problem(render, family)
+    if problem is None and missing:
+        problem = "QEMU lacks %s" % ", ".join(missing)
+        command = packages.qemu_install(missing, family)
+        if command:
+            problem += "; install: " + command
+    return problem
+
+
+def _render_problem(render, family):
     if render is None:
         return None
     if not render:
@@ -271,13 +285,20 @@ def gl_problem(render):
     node = usable[0]
     gl = node.get("gl") or {}
     if gl.get("ok") is False:
-        return "the host GPU (%s) cannot run OpenGL: %s" % (
+        problem = "the host GPU (%s) cannot run OpenGL: %s" % (
             node["driver"], gl.get("detail") or "unknown error")
-    if gl.get("ok") and software_renderer(gl.get("renderer")):
-        return "the host GPU (%s) has no hardware 3D; OpenGL there is " \
-               "software (%s)" % (node["driver"],
-                                  gl["renderer"].split(" (")[0])
-    return None
+    elif gl.get("ok") and software_renderer(gl.get("renderer")):
+        problem = "the host GPU (%s) has no hardware 3D; OpenGL there " \
+                  "is software (%s)" % (node["driver"],
+                                        gl["renderer"].split(" (")[0])
+    else:
+        return None
+    # A GPU whose OpenGL comes from Mesa is fixed by Mesa's driver; a
+    # virtual GPU without 3D is not fixed by any package.
+    command = packages.mesa_install(node["driver"], family)
+    if command:
+        problem += "; install: " + command
+    return problem
 
 
 def _accel_requested(root):
@@ -660,6 +681,8 @@ def read_state(root, host=None):
     host holds what only the machine running the VM can say, gathered by
     the manager: "networks", the forward mode of each libvirt network;
     "render", the GPU render nodes as dicts of node, driver and usable;
+    "gl_missing", the QEMU modules 3D would need that the host lacks;
+    "family", the host's distribution family, for what to install;
     "sinks" and "sources", the host's outputs and inputs as (name, label);
     "audio_types", the sound systems QEMU has modules for; and "system",
     true for a VM under the system connection. Missing keys leave those
@@ -672,7 +695,8 @@ def read_state(root, host=None):
     kind = display_kind(root)
     render = host.get("render")
     usable = [r for r in render or () if r["usable"]]
-    problem = gl_problem(render)
+    problem = gl_problem(render, host.get("family"),
+                         host.get("gl_missing", ()))
     if _accel_requested(root) and _has_gl_display(root):
         # Still switchable, so a setting the host cannot run can be undone.
         if problem:

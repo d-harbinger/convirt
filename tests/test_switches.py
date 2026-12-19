@@ -450,7 +450,8 @@ class ManagerTest(unittest.TestCase):
         with open(os.path.join(self.vms, "sample.xml"), "w") as handle:
             handle.write(SPICE_VM)
         self.manager = Manager(Files(self.vms),
-                               os.path.join(self.tmp.name, "backups"))
+                               os.path.join(self.tmp.name, "backups"),
+                               {"dirs": ()}, family=None)
         self.vm = self.manager.find("sample")
 
     def tearDown(self):
@@ -548,7 +549,7 @@ class ManagerTest(unittest.TestCase):
         manager = Manager(
             Files(self.vms, interfaces={"bridges": ["br0"],
                                         "wired": ["eth0"]}),
-            os.path.join(self.tmp.name, "backups"))
+            os.path.join(self.tmp.name, "backups"), {"dirs": ()}, family=None)
         choices = manager.network_choices(manager.find("sample"))
         self.assertEqual(choices, [
             ("off", "Unplugged"),

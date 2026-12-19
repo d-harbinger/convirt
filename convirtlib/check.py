@@ -13,7 +13,7 @@ import os
 import re
 from collections import namedtuple
 
-from . import core
+from . import core, packages
 
 Line = namedtuple("Line", "ok label detail")
 
@@ -117,9 +117,27 @@ def trouble(lines):
     return found
 
 
-def host_lines(render, session):
+def host_lines(render, session, family=None):
     """The render node line and the OpenGL line: what the host's GPU
-    gives QEMU, whether or not 3D is on."""
+    gives QEMU, whether or not 3D is on. family names what to install."""
+    lines = _gpu_lines(render, session)
+    usable = [r for r in render or () if r["usable"]]
+    gl = usable[0].get("gl") if usable else None
+    missing_mesa = gl is not None and gl.get("stage") == "libraries"
+    if gl is None or (lines[-1].ok is not False and not missing_mesa):
+        return lines
+    if missing_mesa:
+        # No GBM or EGL library to load: Mesa itself is missing.
+        command = packages.install(packages.MESA.get(family, ()), family)
+    else:
+        command = packages.mesa_install(usable[0]["driver"], family)
+    if command:
+        last = lines[-1]
+        lines[-1] = last._replace(detail=last.detail + "; install: " + command)
+    return lines
+
+
+def _gpu_lines(render, session):
     lines = []
     usable = [r for r in render or () if r["usable"]]
     if render is None:
@@ -155,23 +173,22 @@ def host_lines(render, session):
 
 
 def check(state, uses, vm_name, session, running, render,
-          proc="/proc", home=None, dirs=MODULE_DIRS):
+          proc="/proc", home=None, dirs=MODULE_DIRS, family=None):
     """Every line of the 3D check, in the order a person would fix them.
 
     state is the read_state of the stored definition; uses is the set of
-    MODULES keys the definition needs; render is manager.render_nodes.
-    Returns (verdict, lines): verdict is "working", "not working",
-    "off" or "unknown".
+    MODULES keys 3D on this definition needs; render is
+    manager.render_nodes; family is the host's distribution family, for
+    naming what to install. Returns (verdict, lines): verdict is
+    "working", "not working", "off" or "unknown".
     """
     lines = []
     asked = state["accel3d"]["value"] == "on"
     lines.append(Line(asked or None, "3D in the settings",
                       "set" if asked else "off"))
-    # What the host can do is checked either way, so it is known before
-    # the switch is turned on and not only after the VM fails to start.
-    lines += host_lines(render, session)
-    if not asked:
-        return "off", lines
+    # What the host has is checked either way, so it is known before the
+    # switch is turned on and not only after the VM fails to start.
+    lines += host_lines(render, session, family)
 
     directory = module_dir(dirs)
     needed = [m for key in sorted(uses) for m in MODULES.get(key, ())]
@@ -180,10 +197,15 @@ def check(state, uses, vm_name, session, running, render,
         lines.append(Line(None, "QEMU modules",
                           "no module folder found; QEMU may have them built in"))
     elif missing:
-        lines.append(Line(False, "QEMU modules", "missing in %s: %s" % (
-            directory, ", ".join(missing))))
+        detail = "missing in %s: %s" % (directory, ", ".join(missing))
+        command = packages.qemu_install(missing, family)
+        if command:
+            detail += "; install: " + command
+        lines.append(Line(False, "QEMU modules", detail))
     else:
         lines.append(Line(True, "QEMU modules", "all present in " + directory))
+    if not asked:
+        return "off", lines
 
     if not running:
         lines.append(Line(None, "QEMU", "not running; start the VM to check"))
