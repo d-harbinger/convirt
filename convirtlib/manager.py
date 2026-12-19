@@ -8,6 +8,7 @@ import json
 import os
 import shutil
 import subprocess
+import sys
 import time
 
 from . import check, core
@@ -81,7 +82,7 @@ class Libvirt:
         return result.stdout if result.returncode == 0 else None
 
     def render_nodes(self, vm):
-        return render_nodes(system=not vm.session)
+        return render_nodes(system=not vm.session, probe=cached_gl_probe)
 
     def power(self, vm, action):
         """start, shutdown (as the power button would) or destroy (off)."""
@@ -166,11 +167,48 @@ def host_interfaces(sysfs="/sys/class/net"):
     return {"bridges": bridges, "wired": wired}
 
 
-def render_nodes(system=False, root="/dev/dri", sysfs="/sys/class/drm"):
+GLPROBE = os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                       "glprobe.py")
+_gl_seen = {}
+
+
+def gl_probe(node, run=subprocess.run):
+    """What trying OpenGL on a render node gave, as glprobe.py prints it:
+    ok is True, False, or None when the test could not tell."""
+    try:
+        result = run([sys.executable, "-I", GLPROBE, node],
+                     capture_output=True, text=True, timeout=20)
+    except (OSError, subprocess.TimeoutExpired):
+        return {"ok": None, "detail": "the OpenGL test did not finish"}
+    if result.returncode < 0:
+        return {"ok": False,
+                "detail": "the GPU driver crashed when OpenGL started"}
+    try:
+        found = json.loads(result.stdout.strip().splitlines()[-1])
+    except (ValueError, IndexError):
+        return {"ok": None, "detail": "the OpenGL test gave no answer"}
+    if found.get("stage") in ("open", "libraries"):
+        # This user cannot open the node, or cannot load Mesa: neither
+        # says what QEMU will get.
+        found["ok"] = None
+    return found
+
+
+def cached_gl_probe(node):
+    """gl_probe, once per node for the life of the process."""
+    if node not in _gl_seen:
+        _gl_seen[node] = gl_probe(node)
+    return _gl_seen[node]
+
+
+def render_nodes(system=False, root="/dev/dri", sysfs="/sys/class/drm",
+                 probe=None):
     """The GPU render nodes on this host, each with its kernel driver.
 
     A session VM runs QEMU as this user, so a node counts as usable only
     if this user can open it. libvirt opens one for a system VM itself.
+    With probe, the first usable node, the one libvirt hands QEMU, also
+    gets "gl": what trying OpenGL on it gave.
     """
     nodes = []
     try:
@@ -186,6 +224,9 @@ def render_nodes(system=False, root="/dev/dri", sysfs="/sys/class/drm"):
             driver = "unknown driver"
         usable = system or os.access(node, os.R_OK | os.W_OK)
         nodes.append({"node": node, "driver": driver, "usable": usable})
+    first = next((n for n in nodes if n["usable"]), None)
+    if probe is not None and first is not None:
+        first["gl"] = probe(first["node"])
     return nodes
 
 
@@ -242,7 +283,15 @@ class Files:
             return handle.read()
 
     def render_nodes(self, vm):
-        return self.render
+        """The render list given, else a render.json beside the VMs (the
+        manager's render node dicts, "gl" included), else None."""
+        if self.render is not None:
+            return self.render
+        path = os.path.join(self.directory, "render.json")
+        if not os.path.exists(path):
+            return None
+        with open(path) as handle:
+            return json.load(handle)
 
     def power(self, vm, action):
         """Starting copies the stored definition to the live one; a shut
@@ -472,6 +521,13 @@ class Manager:
                     "QEMU's %s module is not installed (on Arch and "
                     "Fedora, the package qemu-%s)" % (
                         core.AUDIO_MODULES[value], core.AUDIO_MODULES[value]))
+        if switch == "accel3d" and value == "on":
+            problem = core.gl_problem(self.backend.render_nodes(vm))
+            if problem:
+                raise RuntimeError(
+                    "3D acceleration needs a host GPU with hardware "
+                    "OpenGL, and %s. With it on, the VM would not start "
+                    "or would gain nothing." % problem)
         original = self.backend.xml(vm)
         root = core.parse(original)
         if core.same_value(switch, core.values(root)[switch], value):
@@ -510,15 +566,15 @@ class Manager:
         allowed = all(c.isalnum() or c in " -_" for c in name)
         if not name or len(name) > 32 or not allowed:
             raise RuntimeError(
-                "slot name: 1 to 32 letters, digits, spaces, - or _")
+                "profile name: 1 to 32 letters, digits, spaces, - or _")
         if name == ORIGINAL and ORIGINAL in self.slots(vm):
-            raise RuntimeError("the original slot is kept as it is")
+            raise RuntimeError("the original profile is kept as it is")
         self._write_private(self._slot_path(vm, name), self.backend.xml(vm))
 
     def restore_slot(self, vm, name):
         """Put a saved definition back. Undo returns to the one replaced."""
         if name not in self.slots(vm):
-            raise RuntimeError("no slot named %s" % name)
+            raise RuntimeError("no profile named %s" % name)
         with open(self._slot_path(vm, name)) as handle:
             text = handle.read()
         backup = self._save_backup(vm, self.backend.xml(vm))

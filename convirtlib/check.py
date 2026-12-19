@@ -13,6 +13,8 @@ import os
 import re
 from collections import namedtuple
 
+from . import core
+
 Line = namedtuple("Line", "ok label detail")
 
 GL_DEVICES = ("virtio-vga-gl", "virtio-gpu-gl")
@@ -115,6 +117,43 @@ def trouble(lines):
     return found
 
 
+def host_lines(render, session):
+    """The render node line and the OpenGL line: what the host's GPU
+    gives QEMU, whether or not 3D is on."""
+    lines = []
+    usable = [r for r in render or () if r["usable"]]
+    if render is None:
+        return [Line(None, "GPU render node", "not checked")]
+    if not render:
+        return [Line(False, "GPU render node",
+                     "this host has none in /dev/dri")]
+    if not usable:
+        return [Line(False, "GPU render node",
+                     "%s cannot be opened by this user" % render[0]["node"])]
+    node = usable[0]
+    lines.append(Line(True, "GPU render node", "%s (%s)" % (
+        node["node"], node["driver"])))
+    gl = node.get("gl")
+    if gl is None:
+        return lines
+    renderer = gl.get("renderer") or ""
+    who = "" if session else "; tested as this user, not as libvirt's QEMU"
+    if gl.get("ok") is False:
+        lines.append(Line(False, "OpenGL on the node",
+                          gl.get("detail") or "failed"))
+    elif gl.get("ok") is None:
+        lines.append(Line(None, "OpenGL on the node",
+                          gl.get("detail") or "could not be tested"))
+    elif core.software_renderer(renderer):
+        lines.append(Line(False, "OpenGL on the node",
+                          "software only (%s): no hardware 3D to pass "
+                          "through" % renderer))
+    else:
+        lines.append(Line(True, "OpenGL on the node",
+                          (renderer or "works") + who))
+    return lines
+
+
 def check(state, uses, vm_name, session, running, render,
           proc="/proc", home=None, dirs=MODULE_DIRS):
     """Every line of the 3D check, in the order a person would fix them.
@@ -127,23 +166,12 @@ def check(state, uses, vm_name, session, running, render,
     lines = []
     asked = state["accel3d"]["value"] == "on"
     lines.append(Line(asked or None, "3D in the settings",
-                      "set" if asked else "off; nothing to check"))
+                      "set" if asked else "off"))
+    # What the host can do is checked either way, so it is known before
+    # the switch is turned on and not only after the VM fails to start.
+    lines += host_lines(render, session)
     if not asked:
         return "off", lines
-
-    usable = [r for r in render or () if r["usable"]]
-    if render is None:
-        lines.append(Line(None, "GPU render node", "not checked"))
-    elif not render:
-        lines.append(Line(False, "GPU render node",
-                          "this host has none in /dev/dri"))
-    elif not usable:
-        lines.append(Line(False, "GPU render node",
-                          "%s cannot be opened by this user"
-                          % render[0]["node"]))
-    else:
-        lines.append(Line(True, "GPU render node", "%s (%s)" % (
-            usable[0]["node"], usable[0]["driver"])))
 
     directory = module_dir(dirs)
     needed = [m for key in sorted(uses) for m in MODULES.get(key, ())]

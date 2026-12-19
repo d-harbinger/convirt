@@ -244,6 +244,42 @@ def _video_model(root):
     return _devices(root).find("video/model")
 
 
+# Renderers Mesa uses when it has no driver for the GPU: virgl on one of
+# these accelerates nothing, and QEMU can fail to start on one.
+SOFTWARE_RENDERERS = ("llvmpipe", "softpipe", "swrast", "lavapipe")
+
+
+def software_renderer(renderer):
+    renderer = (renderer or "").lower()
+    return any(name in renderer for name in SOFTWARE_RENDERERS)
+
+
+def gl_problem(render):
+    """Why this host cannot give a VM hardware OpenGL, or None when it can
+    or it is not known.
+
+    render is the manager's list of render nodes; a node's "gl", when
+    present, is what trying OpenGL on it gave (see glprobe.py).
+    """
+    if render is None:
+        return None
+    if not render:
+        return "this host has no GPU render node"
+    usable = [r for r in render if r["usable"]]
+    if not usable:
+        return "%s cannot be opened" % render[0]["node"]
+    node = usable[0]
+    gl = node.get("gl") or {}
+    if gl.get("ok") is False:
+        return "the host GPU (%s) cannot run OpenGL: %s" % (
+            node["driver"], gl.get("detail") or "unknown error")
+    if gl.get("ok") and software_renderer(gl.get("renderer")):
+        return "the host GPU (%s) has no hardware 3D; OpenGL there is " \
+               "software (%s)" % (node["driver"],
+                                  gl["renderer"].split(" (")[0])
+    return None
+
+
 def _accel_requested(root):
     model = _video_model(root)
     if model is None or model.get("type") != "virtio":
@@ -636,14 +672,11 @@ def read_state(root, host=None):
     kind = display_kind(root)
     render = host.get("render")
     usable = [r for r in render or () if r["usable"]]
+    problem = gl_problem(render)
     if _accel_requested(root) and _has_gl_display(root):
-        if render is not None and not render:
-            state["accel3d"] = ("on", True,
-                                "set, but this host has no GPU render node")
-        elif render is not None and not usable:
-            state["accel3d"] = ("on", True,
-                                "set, but %s cannot be opened" %
-                                render[0]["node"])
+        # Still switchable, so a setting the host cannot run can be undone.
+        if problem:
+            state["accel3d"] = ("on", True, "set, but " + problem)
         else:
             meaning = "set for the host GPU"
             if usable:
@@ -654,8 +687,8 @@ def read_state(root, host=None):
     elif _accel_requested(root):
         state["accel3d"] = ("off", True,
                             "requested, but no OpenGL display; software")
-    elif render is not None and not render:
-        state["accel3d"] = ("off", False, "this host has no GPU render node")
+    elif problem:
+        state["accel3d"] = ("off", False, problem)
     else:
         state["accel3d"] = ("off", True, "software rendering")
 

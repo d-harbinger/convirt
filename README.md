@@ -2,7 +2,7 @@
 
 ![The convirt window: rows grouped under Sound (card, microphone, host sound system, output, input, and latency and sample rate under an expander), Picture and Links to the host; amber caution icons beside the session VM, the microphone and the shared clipboard, grey notes beside host sound and the network; a green line confirms a change of host sound to PipeWire, the changed row is marked to apply at the next start, and an amber line offers Shut down and start](docs/screenshot.png)
 
-convirt shows the sound, display and host-link settings of a libvirt virtual machine as a short list of rows, and changes them without hand-editing XML. Save slots keep exact copies of a configuration.
+convirt shows the sound, display and host-link settings of a libvirt virtual machine as a short list of rows, and changes them without hand-editing XML. Profiles keep exact copies of a configuration.
 
 | Row | Values | What it controls |
 |---|---|---|
@@ -26,9 +26,12 @@ Each row states what its current value means, from the definition and from what 
 The 3D row's **Details**, and `./convirt check VM` from a shell, check each step the 3D path needs and say which one fails:
 
 - a GPU render node on the host that QEMU can open, and its driver;
+- OpenGL on that node, tried the way QEMU tries it (a GBM device, then EGL, then a context), naming the renderer it gets. A driver Mesa cannot start fails here (`EGL_NOT_INITIALIZED`), and a renderer that is software (`llvmpipe`) means the host has no hardware 3D to pass through. For a system VM this is tried as the user running convirt, not as libvirt's QEMU user, so a pass there does not cover libvirt's confinement of QEMU;
 - the QEMU modules for virgl and the chosen display (`hw-display-virtio-gpu-gl`, `ui-opengl`, `ui-sdl` and the like; Arch, Debian and Fedora ship them as separate packages);
 - for a running VM, what QEMU was actually started with (a `-gl` video device and an OpenGL display), read from its process;
 - what QEMU wrote to its log since the VM last started. A system VM's log is readable by root only, so the check prints the `sudo tail` line instead.
+
+The host's lines are checked whether 3D is on or off, so they answer before the switch is turned. When the host has no render node, no OpenGL on it, or only software OpenGL, the switch is fixed off and the row says why; `convirt set VM accel3d on` refuses the same way, and nothing is stored. A switch already on stays movable, so it can be turned off. The OpenGL test runs once per start of convirt, in its own process (`convirtlib/glprobe.py`), so a driver that crashes takes only the test down.
 
 The row itself reads "✓ working in QEMU" or "✗ not working" with the first failing step. Each check is saved to `~/.local/state/convirt/3d-<session|system>-<vm>.txt`. Inside a Linux guest, `journalctl -k | grep virgl` showing `+virgl` is the final word.
 
@@ -82,17 +85,17 @@ The same switches work from a shell:
 
 Shared folders, host devices passed through to the guest and USB redirection ports also link a VM to its host, and they have no switch. The window and `convirt show` list them under "Also attached" so they are not missed. Remove them in virt-manager for a VM that holds untrusted software.
 
-## Save slots
+## Profiles
 
-A slot is an exact, named copy of one VM's configuration, including the parts that have no switch.
+A profile is an exact, named copy of one VM's configuration, including the parts that have no switch.
 
 ```sh
 ./convirt save workstation "video calls"
-./convirt slots workstation
+./convirt profiles workstation
 ./convirt restore workstation "video calls"
 ```
 
-The configuration from before convirt first changed a VM is kept in a slot named `original`, which cannot be overwritten. Restoring a slot is itself a change, so undo returns to the configuration it replaced.
+The configuration from before convirt first changed a VM is kept in a profile named `original`, which cannot be overwritten. Restoring a profile is itself a change, so undo returns to the configuration it replaced. `convirt slots` still lists them, and they are stored under `slots/` as before.
 
 ## What a change does
 

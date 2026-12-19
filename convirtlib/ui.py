@@ -243,7 +243,7 @@ class Window(Gtk.Window):
         box.pack_start(self.waiting, False, False, 0)
 
         slots = Gtk.Box(spacing=8)
-        slots.pack_start(Gtk.Label(label="Slot"), False, False, 0)
+        slots.pack_start(Gtk.Label(label="Profile"), False, False, 0)
         self.slot_picker = drop_down()
         slots.pack_start(self.slot_picker, True, True, 0)
         self.restore = Gtk.Button(label="Restore")
@@ -589,10 +589,15 @@ class Window(Gtk.Window):
     def change(self, name, value, label):
         title = "%s: %s" % (core.TITLES[name], label)
         try:
-            self.manager.change(self.vm, name, value)
+            changed = self.manager.change(self.vm, name, value)
         except RuntimeError as error:
             self.reload()
             self.announce("Not changed: " + title, str(error), failed=True)
+            return
+        if not changed:
+            # Already so: a switch set back after a refusal lands here, and
+            # must not cover the refusal with a "saved".
+            self.reload()
             return
         self.reload()
         self.flash(name)
@@ -731,16 +736,16 @@ class Window(Gtk.Window):
             self.announce("Not restored: " + slot, str(error), failed=True)
             return
         self.reload()
-        self.announce("Slot restored: " + slot, undo=True)
+        self.announce("Profile restored: " + slot, undo=True)
 
     def on_save(self, _button):
-        dialog = Gtk.Dialog(title="Save slot", transient_for=self,
+        dialog = Gtk.Dialog(title="Save profile", transient_for=self,
                             modal=True)
         dialog.add_button("Cancel", Gtk.ResponseType.CANCEL)
         dialog.add_button("Save", Gtk.ResponseType.OK)
         dialog.set_default_response(Gtk.ResponseType.OK)
         entry = Gtk.Entry()
-        entry.set_placeholder_text("Slot name")
+        entry.set_placeholder_text("Profile name")
         entry.set_max_length(32)
         entry.set_activates_default(True)
         area = dialog.get_content_area()
@@ -759,7 +764,7 @@ class Window(Gtk.Window):
             self.announce("Not saved", str(error), failed=True)
             return
         self.reload()
-        self.announce("Slot saved: " + name.strip())
+        self.announce("Profile saved: " + name.strip())
 
     def on_undo(self, _button):
         try:

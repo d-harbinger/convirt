@@ -10,9 +10,9 @@
     convirt show VM               show every switch of one VM
     convirt set VM SWITCH VALUE   change one switch
     convirt undo VM               restore the config before the last change
-    convirt slots VM              list the saved copies of a VM's config
-    convirt save VM SLOT          save the current config under a name
-    convirt restore VM SLOT       put a saved config back
+    convirt profiles VM           list the saved profiles of a VM
+    convirt save VM PROFILE       save the current config as a profile
+    convirt restore VM PROFILE    put a saved profile back
 
 Switches:
   sound      off, on, or a card: ich9 ich6 ac97 usb virtio es1370 sb16
@@ -118,7 +118,7 @@ def main(argv=None):
         elif len(args) == 2 and args[0] == "undo":
             manager.undo(manager.find(args[1]))
             print("restored")
-        elif len(args) == 2 and args[0] == "slots":
+        elif len(args) == 2 and args[0] in ("profiles", "slots"):
             for name in manager.slots(manager.find(args[1])):
                 print(name)
         elif len(args) == 3 and args[0] == "save":
