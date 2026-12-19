@@ -12,7 +12,7 @@ import subprocess
 import sys
 import time
 
-from . import check, core, packages
+from . import check, core, hostsetup, packages
 
 URIS = ("qemu:///session", "qemu:///system")
 KEEP_BACKUPS = 20
@@ -245,7 +245,8 @@ def forward_mode(text):
 
 
 class Files:
-    """Each NAME.xml in a directory is a VM; NAME.live.xml means running.
+    """Each NAME.xml in a directory is a VM; NAME.live.xml means running,
+    and the same in its system/ folder is a VM under the system connection.
 
     NAME.xml under networks/ is a libvirt network. render is the list of
     render nodes to report, or None to leave the host's GPU unsaid. An
@@ -322,15 +323,23 @@ class Files:
 
     def _path(self, vm, live=False):
         suffix = ".live.xml" if live else ".xml"
-        return os.path.join(self.directory, vm.name + suffix)
+        directory = self.directory if vm.session \
+            else os.path.join(self.directory, "system")
+        return os.path.join(directory, vm.name + suffix)
 
     def list(self):
+        """Session VMs from the directory, system VMs from its system/."""
         vms = []
-        for entry in sorted(os.listdir(self.directory)):
-            if entry.endswith(".xml") and not entry.endswith(".live.xml"):
-                name = entry[:-4]
-                live = os.path.join(self.directory, name + ".live.xml")
-                vms.append(Vm("qemu:///session", name, os.path.exists(live)))
+        for uri, directory in (
+                ("qemu:///session", self.directory),
+                ("qemu:///system", os.path.join(self.directory, "system"))):
+            if not os.path.isdir(directory):
+                continue
+            for entry in sorted(os.listdir(directory)):
+                if entry.endswith(".xml") and not entry.endswith(".live.xml"):
+                    name = entry[:-4]
+                    live = os.path.join(directory, name + ".live.xml")
+                    vms.append(Vm(uri, name, os.path.exists(live)))
         return vms
 
     def xml(self, vm, live=False):
@@ -359,6 +368,8 @@ class Manager:
         self.check_paths = check_paths or {}
         # The host's distribution family, for naming packages to install.
         self.family = packages.family() if family == "detect" else family
+        # Where the host setup looks for devices and libvirt's qemu.conf.
+        self.host_paths = {"dev": "/dev", "conf": hostsetup.CONF}
 
     @staticmethod
     def gl_uses(root):
@@ -551,7 +562,8 @@ class Manager:
         """host is host_facts, passed in when a caller already has them,
         so one redraw asks the host once."""
         root = self.stored(vm)
-        state = core.read_state(root, host or self.host_facts(vm, root))
+        host = host or self.host_facts(vm, root)
+        state = core.read_state(root, host)
         if not vm.session \
                 and state["display"]["value"] not in core.OWN_WINDOW:
             # A system VM runs as another user and cannot open a window
@@ -559,7 +571,67 @@ class Manager:
             state["display"]["enabled"] = False
             state["display"]["meaning"] += "; fixed: an own window needs " \
                 "a session VM, and this QEMU runs as libvirt's user"
+        if self.host_setup(vm, host.get("render")):
+            # Said first, so the reason for the button is not cut off.
+            reason = "needs Set up host first: libvirt's QEMU cannot open " \
+                     "the NVIDIA GPU yet"
+            state["accel3d"]["meaning"] = (
+                "set, but " + reason if state["accel3d"]["value"] == "on"
+                else reason.capitalize())
         return state
+
+    # ------------------------------------------------------------ host setup
+
+    def host_setup(self, vm, render):
+        """The devices libvirt must let QEMU open for 3D on this host, or
+        None when it need not or already does.
+
+        Only a system VM on an NVIDIA GPU needs this: its QEMU runs in
+        libvirt's private /dev, which lacks NVIDIA's own device files.
+        """
+        if vm.session or not render:
+            return None
+        usable = [r for r in render if r["usable"]]
+        if not usable or usable[0]["driver"] != "nvidia":
+            return None
+        nvidia = hostsetup.nvidia_devices(self.host_paths["dev"])
+        if not nvidia:
+            return None
+        devices = nvidia + [usable[0]["node"]]
+        try:
+            with open(self.host_paths["conf"]) as handle:
+                text = handle.read()
+        except OSError:
+            text = None
+        if text is not None:
+            # Readable here: the file itself says what is allowed.
+            return devices if hostsetup.missing(text, devices) else None
+        done = self.host_setup_done()
+        return None if set(devices) <= set(done) else devices
+
+    def _host_marker(self):
+        return os.path.join(self.backups, "host-3d.txt")
+
+    def host_setup_done(self):
+        """The devices convirt's host setup allowed, as it last recorded."""
+        try:
+            with open(self._host_marker()) as handle:
+                return handle.read().split()
+        except OSError:
+            return []
+
+    def host_setup_command(self, action, devices=()):
+        """The pkexec command that applies or undoes the host setup."""
+        return ["pkexec", sys.executable, "-I", hostsetup.__file__,
+                action] + list(devices)
+
+    def host_setup_finished(self, action, devices=()):
+        """Record what the host setup now allows, after it succeeded."""
+        if action == "apply":
+            self._write_private(self._host_marker(),
+                                "\n".join(devices) + "\n")
+        elif os.path.exists(self._host_marker()):
+            os.remove(self._host_marker())
 
     def pending(self, vm):
         """Switches whose stored value differs from the running VM."""

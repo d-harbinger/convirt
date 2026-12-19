@@ -5,8 +5,8 @@ A desktop tool that shows the sound (card, microphone codec, host sound system, 
 ## Project at a glance
 
 - **Stack**: Python 3.9+ standard library, plus GTK 3 through PyGObject for the window. There are no pip dependencies and no virtual environment.
-- **Modules**: `convirtlib/core.py` reads and edits a domain definition as an ElementTree and touches neither libvirt nor the screen. `convirtlib/manager.py` runs `virsh`, keeps the backups, applies changes, and starts and shuts down VMs. `convirtlib/check.py` checks the 3D path on the host: render node, OpenGL on it, QEMU modules, the running QEMU's arguments and its log. `convirtlib/glprobe.py` is the OpenGL test, run as its own process. `convirtlib/packages.py` names the package of the host's distribution (Fedora, Arch or Debian family) that holds a QEMU module or Mesa. `convirtlib/ui.py` is the window. `convirtlib/cli.py` parses the command line. `convirt` is the launcher.
-- **State**: previous definitions for undo, the definition of the last good start (`last-start.xml`) and the saved profiles (folder `slots/`), under `~/.local/state/convirt/`, mode 0600. Nothing else is stored.
+- **Modules**: `convirtlib/core.py` reads and edits a domain definition as an ElementTree and touches neither libvirt nor the screen. `convirtlib/manager.py` runs `virsh`, keeps the backups, applies changes, and starts and shuts down VMs. `convirtlib/check.py` checks the 3D path on the host: render node, OpenGL on it, QEMU modules, the running QEMU's arguments and its log. `convirtlib/glprobe.py` is the OpenGL test, run as its own process. `convirtlib/hostsetup.py` is the one-time host setup for 3D on an NVIDIA GPU, run as root through `pkexec`; it only edits `cgroup_device_acl` in `/etc/libvirt/qemu.conf`. `convirtlib/packages.py` names the package of the host's distribution (Fedora, Arch or Debian family) that holds a QEMU module or Mesa. `convirtlib/ui.py` is the window. `convirtlib/cli.py` parses the command line. `convirt` is the launcher.
+- **State**: previous definitions for undo, the definition of the last good start (`last-start.xml`), the saved profiles (folder `slots/`) and a record of the host setup (`host-3d.txt`), under `~/.local/state/convirt/`, mode 0600. Outside it, only the host setup writes: `/etc/libvirt/qemu.conf` and its backup beside it.
 
 ## Run, install, test
 
@@ -20,11 +20,13 @@ A desktop tool that shows the sound (card, microphone codec, host sound system, 
 
 The tests cover `core.py`, the change and undo flow, and the 3D check (with a fake `/proc`, log and module folder) on sample definitions through the `Files` backend, which treats a directory of XML files as the set of VMs and a `NAME.live.xml` beside one as running. Keep `core.py` free of libvirt and GTK imports so it stays testable that way.
 
-Four hidden options exist for checking the rest without a real VM: `--files DIR` swaps libvirt for that directory (its `networks/` folder holds libvirt networks, an `audio.json` holds the host's outputs, inputs and QEMU sound systems, and a `render.json` holds its render nodes with what OpenGL on them gave), `--backups DIR` moves the undo store, `--snapshot FILE` draws the window's content offscreen at its full natural height, every expander open, to a PNG and exits, and `--change SWITCH=VALUE` makes one change in the window before the PNG is drawn. `docs/screenshot.png` is made with them, from a running VM with a SPICE display after `--change audio=pipewire`.
+Four hidden options exist for checking the rest without a real VM: `--files DIR` swaps libvirt for that directory (its `system/` folder holds system VMs, its `networks/` folder holds libvirt networks, an `audio.json` holds the host's outputs, inputs and QEMU sound systems, and a `render.json` holds its render nodes with what OpenGL on them gave), `--backups DIR` moves the undo store, `--snapshot FILE` draws the window's content offscreen at its full natural height, every expander open, to a PNG and exits, and `--change SWITCH=VALUE` makes one change in the window before the PNG is drawn. `docs/screenshot.png` is made with them, from a running VM with a SPICE display after `--change audio=pipewire`.
 
 The tree is shared with the host over virtiofs on the machines where convirt is developed, and the host's menu entry runs this folder. A change that spans several files is built in a worktree (`.worktrees/<slice>`) and merged when its tests pass, so the host never runs a half-made change.
 
 Whether a display choice shows a picture is a property of the host's graphics driver and is verified on the host, by starting a VM.
+
+The host setup is tested on fixtures: its edit of libvirt's shipped `qemu.conf` format, the device check and apply and undo on a scratch file. The `pkexec` run, the daemon restart and whether QEMU then opens the NVIDIA GPU are verified only on a host with one.
 
 ## Gotchas
 

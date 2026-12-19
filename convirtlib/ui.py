@@ -1,11 +1,13 @@
 """The window: one VM at a time, its switches grouped, every change shown."""
+import subprocess
+
 import gi
 
 gi.require_version("Gdk", "3.0")
 gi.require_version("Gtk", "3.0")
 from gi.repository import Gdk, GLib, Gtk, Pango  # noqa: E402
 
-from . import core  # noqa: E402
+from . import core, hostsetup  # noqa: E402
 
 # Colours from the GNOME palette, which reads on light and dark themes.
 CSS = b"""
@@ -129,6 +131,8 @@ def rows_height():
 BANNER_SECONDS = 7
 # How long a guest gets to power off before Force off is offered.
 SHUTDOWN_SECONDS = 60
+# The Details dialog's response for Undo host setup.
+UNDO_HOST = 1
 
 
 class Window(Gtk.Window):
@@ -329,6 +333,16 @@ class Window(Gtk.Window):
             details.connect("clicked", self.on_check)
             line.pack_end(details, False, False, 0)
             self.details = details
+            # Shown only when this host must let libvirt's QEMU open the
+            # GPU first (an NVIDIA GPU and a system VM).
+            host_button = Gtk.Button(label="Set up host…")
+            host_button.set_valign(Gtk.Align.CENTER)
+            host_button.set_no_show_all(True)
+            host_button.connect("clicked", self.on_host_setup)
+            line.pack_end(host_button, False, False, 0)
+            self.host_button = host_button
+            self.host_devices = None
+            self.host_job = None
 
         if name in TOGGLES:
             control = Gtk.Switch()
@@ -483,6 +497,10 @@ class Window(Gtk.Window):
             self.slot_picker.set_active(
                 slots.index(chosen) if chosen in slots else 0)
         self.restore.set_sensitive(bool(slots))
+        self.host_devices = self.manager.host_setup(
+            self.vm, host.get("render"))
+        self.host_button.set_visible(bool(self.host_devices)
+                                     and self.host_job is None)
 
         self.loading = True
         for name in core.SWITCHES:
@@ -742,6 +760,9 @@ class Window(Gtk.Window):
             verdict, text = "unknown", str(error)
         dialog = Gtk.Dialog(title="3D check: %s" % self.vm.label,
                             transient_for=self, modal=True)
+        undo_host = bool(self.manager.host_setup_done())
+        if undo_host:
+            dialog.add_button("Undo host setup", UNDO_HOST)
         dialog.add_button("Close", Gtk.ResponseType.CLOSE)
         dialog.set_default_size(640, 360)
         view = Gtk.TextView(editable=False, monospace=True)
@@ -753,8 +774,79 @@ class Window(Gtk.Window):
         scroller.add(view)
         dialog.get_content_area().pack_start(scroller, True, True, 0)
         dialog.show_all()
-        dialog.run()
+        response = dialog.run()
         dialog.destroy()
+        if undo_host and response == UNDO_HOST:
+            self.run_host_setup("undo")
+
+    # ------------------------------------------------------------ host setup
+
+    def on_host_setup(self, _button):
+        devices = self.host_devices or []
+        dialog = Gtk.MessageDialog(
+            transient_for=self, modal=True,
+            message_type=Gtk.MessageType.QUESTION,
+            buttons=Gtk.ButtonsType.NONE,
+            text="Let libvirt's QEMU open the NVIDIA GPU?")
+        dialog.format_secondary_text(
+            "A system VM's QEMU runs as libvirt's user with only the devices "
+            "libvirt allows, and NVIDIA's OpenGL needs its own device files "
+            "too. convirt adds these to cgroup_device_acl in %s, once for "
+            "this host:\n\n%s\n\n"
+            "Every system VM's QEMU can then open them, not only this VM's: "
+            "a guest that broke out of QEMU would reach the NVIDIA kernel "
+            "driver. Nothing else changes. The file is backed up first, and "
+            "Details on the 3D row offers Undo host setup. libvirt's QEMU "
+            "daemon restarts; running VMs keep running.\n\n"
+            "Your password is asked next." % (
+                hostsetup.CONF, "\n".join("    " + d for d in devices)))
+        dialog.add_button("Cancel", Gtk.ResponseType.CANCEL)
+        dialog.add_button("Set up host", Gtk.ResponseType.OK)
+        response = dialog.run()
+        dialog.destroy()
+        if response == Gtk.ResponseType.OK:
+            self.run_host_setup("apply", devices)
+
+    def run_host_setup(self, action, devices=()):
+        """Run the host setup through pkexec without freezing the window
+        while the password is asked."""
+        command = self.manager.host_setup_command(action, devices)
+        try:
+            job = subprocess.Popen(command, stdout=subprocess.PIPE,
+                                   stderr=subprocess.PIPE, text=True)
+        except OSError as error:
+            self.announce("Host not set up", "pkexec could not run: %s"
+                          % error, failed=True)
+            return
+        self.host_job = (job, action, list(devices))
+        self.host_button.set_visible(False)
+        self.announce("Asking for your password",
+                      "to change %s" % hostsetup.CONF)
+        GLib.timeout_add(300, self.poll_host_setup)
+
+    def poll_host_setup(self):
+        job, action, devices = self.host_job
+        if job.poll() is None:
+            return True
+        self.host_job = None
+        out, err = job.communicate()
+        title = "Host set up for 3D" if action == "apply" \
+            else "Host setup undone"
+        if job.returncode == 0:
+            self.manager.host_setup_finished(action, devices)
+            self.reload()
+            detail = out.strip()
+            if action == "apply":
+                detail += ". Shut down and start the VM to use 3D."
+            self.announce(title, detail)
+        elif job.returncode in (126, 127) and not err.strip():
+            self.reload()
+            self.announce("Nothing changed", "The password was not given.")
+        else:
+            self.reload()
+            self.announce("Nothing changed", " ".join(
+                (err or out).split()) or "pkexec failed", failed=True)
+        return False
 
     def on_restore(self, _button):
         slot = self.slot_picker.get_active_text()

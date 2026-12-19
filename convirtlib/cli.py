@@ -11,6 +11,9 @@
     convirt set VM SWITCH VALUE   change one switch
     convirt undo VM               restore the config before the last change
     convirt revert VM             restore the config it last started with
+    convirt host-setup VM         let libvirt's QEMU open this host's NVIDIA
+                                  GPU (asks for the admin password)
+    convirt host-undo             undo that host setup
     convirt profiles VM           list the saved profiles of a VM
     convirt save VM PROFILE       save the current config as a profile
     convirt restore VM PROFILE    put a saved profile back
@@ -32,6 +35,7 @@ Switches:
 A change is stored at once and takes effect at the next full shut off and
 start of the VM.
 """
+import subprocess
 import sys
 
 from . import core
@@ -86,6 +90,21 @@ def main(argv=None):
                           % args[1])
                 return 1
             print("started")
+        elif len(args) == 2 and args[0] == "host-setup":
+            vm = manager.find(args[1])
+            devices = manager.host_setup(vm, manager.backend.render_nodes(vm))
+            if not devices:
+                print("this host needs no setup for 3D on this VM")
+                return 0
+            code = subprocess.call(manager.host_setup_command(
+                "apply", devices))
+            if code != 0:
+                return 1
+            manager.host_setup_finished("apply", devices)
+        elif args == ["host-undo"]:
+            if subprocess.call(manager.host_setup_command("undo")) != 0:
+                return 1
+            manager.host_setup_finished("undo")
         elif len(args) == 2 and args[0] == "revert":
             manager.restore_last_start(manager.find(args[1]))
             print("restored the settings of its last good start")

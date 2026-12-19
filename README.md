@@ -47,7 +47,7 @@ The row itself reads "✓ working in QEMU" or "✗ not working" with the first f
 | Debian, Ubuntu, Mint | `python3-gi gir1.2-gtk-3.0 libvirt-clients` |
 | Fedora | `python3-gobject gtk3 libvirt-client` |
 
-The tool installs nothing, needs no root, and runs on the machine that hosts the VMs. For **Open**, virt-viewer or virt-manager.
+The tool installs nothing and runs on the machine that hosts the VMs. It needs no root, except for the one-time host setup for 3D on an NVIDIA GPU (below), which asks for the admin password through polkit (`pkexec`). For **Open**, virt-viewer or virt-manager.
 
 3D acceleration also needs a host GPU with hardware OpenGL, its Mesa driver, and QEMU's OpenGL modules. A virtual GPU without 3D of its own cannot be given 3D by any package.
 
@@ -95,6 +95,23 @@ The same switches work from a shell:
 ## Also attached
 
 Shared folders, host devices passed through to the guest and USB redirection ports also link a VM to its host, and they have no switch. The window and `convirt show` list them under "Also attached" so they are not missed. Remove them in virt-manager for a VM that holds untrusted software.
+
+## Host setup for 3D on an NVIDIA GPU
+
+A system VM's QEMU runs as libvirt's own user, in a private `/dev` holding only the devices libvirt's `cgroup_device_acl` allows, plus the render node. NVIDIA's proprietary driver also opens `/dev/nvidiactl`, `/dev/nvidiaN` and `/dev/nvidia-modeset`, so without them QEMU fails at start with `egl: eglInitialize failed: EGL_NOT_INITIALIZED`. libvirt has no setting per VM for this; the list is host-wide, in `/etc/libvirt/qemu.conf`. A session VM does not need it: its QEMU runs as the desktop user.
+
+On a system VM whose host GPU is driven by `nvidia`, the 3D row says so and shows **Set up host…**. The button lists the exact devices and what they open, then asks for the admin password once through polkit and runs `convirtlib/hostsetup.py` as root, which:
+
+- accepts only NVIDIA device files and DRI render nodes that exist as character devices;
+- copies `qemu.conf` to `qemu.conf.convirt-backup` (once; a later setup keeps the first backup);
+- adds the devices to `cgroup_device_acl`, starting from the defaults the file ships with when the list is still commented out, and changes nothing else;
+- restarts `virtqemud` or `libvirtd` if one is running. Running VMs keep running; the list applies to each VM's next start.
+
+It is done once per host, for every system VM. **Details** on the 3D row then offers **Undo host setup**, which puts the backup back; Undo puts back the whole file as it was, so an edit made to `qemu.conf` since the setup is lost with it. From a shell: `convirt host-setup VM` and `convirt host-undo`.
+
+What it opens: every system VM's QEMU can open NVIDIA's device files, not only VMs with 3D. A guest that broke out of QEMU would reach the NVIDIA kernel driver. convirt records the setup in `~/.local/state/convirt/host-3d.txt`, because `qemu.conf` is readable by root only on most hosts.
+
+On Fedora, SELinux can deny the NVIDIA driver inside libvirt's QEMU even after this setup; a start that still fails shows the error, and **Start as it last ran** returns the VM to settings that start.
 
 ## Profiles
 
